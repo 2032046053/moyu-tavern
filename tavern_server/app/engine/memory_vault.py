@@ -26,6 +26,10 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 RECALL_MODES = ("hybrid", "classic", "vector", "llm_logic", "crossfire")
 
+ENTRY_KIND_STORY = "story"
+ENTRY_KIND_WRITING_DIRECTIVE = "writing_directive"
+VALID_ENTRY_KINDS = (ENTRY_KIND_STORY, ENTRY_KIND_WRITING_DIRECTIVE)
+
 RECALL_MODE_META: Dict[str, Dict[str, str]] = {
     "hybrid": {
         "name": "混合算法召回",
@@ -73,6 +77,461 @@ _FACT_HINT_RE = re.compile(
     r"约定|答应|承诺|秘密|身份|线索|钥匙|获得|失去|交给|前往|抵达|离开|发现|揭露|决裂|告白|背叛|任务|目标|伏笔|受伤|死亡|契约"
 )
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
+
+# ─────────────────────── 卡片名防误认 & 场外作者对话三态分类正则 ───────────────────────
+
+# 明显属于场景/剧本/世界观/系统/活动而非具体人物姓名的卡片标题特征
+_NON_PERSON_CARD_KEYWORD_RE = re.compile(
+    r"拍卖会|酒馆|学院|学园|世界|物语|系统|模拟器|副本|剧本|大厅|都市|事务所|公司|王国|帝国|大陆|"
+    r"档案|合集|群像|城市|小镇|庄园|城堡|基地|研究所|组织|公会|协会|剧场|乐园|游乐园|生存|末世|"
+    r"冒险|计划|行动|事件|年代|纪元|日常|生活|攻略|养成|企划|直播间|后台|沙盒|VTB|RPG|TRPG|AVG|SLG|Beta|v\d",
+    re.IGNORECASE,
+)
+
+# 明显属于占位符或乱码账号名（不应作为剧情人物实体）
+_PLACEHOLDER_USER_RE = re.compile(
+    r"^(?:user|player|admin|test|guest|master|anon|anonymous|旅人|玩家|用户|测试|游客|主角|我|你|"
+    r"\d{3,}|([a-z0-9])\1{2,})$",
+    re.IGNORECASE,
+)
+
+# 显式场外与作者/导演/预设人格对话（跳出角色框架）信号
+_OOC_EXPLICIT_USER_RE = re.compile(
+    r"(?:\bOOC\b|【\s*OOC|［\s*OOC|\[\s*OOC|\(\([\s\S]{2,}\)\)|（（[\s\S]{2,}））|"
+    r"跳出(?:角色|user|扮演|剧情|框架)|"
+    r"直接(?:和|跟|同|找|与)[\u4e00-\u9fffA-Za-z0-9]{1,8}(?:对话|聊(?:两句|一下|一聊|聊|天)?|沟通|讨论|商量|说(?:两句|一下|一说|几句)?)|"
+    r"(?:和|跟|与)(?:作者|导演|编剧|助手|预设|系统|AI|小此|泉此方)(?:对话|聊(?:两句|一下|一聊|聊|天)?|讨论|沟通|商量|约定(?:一下)?|说(?:两句|一下|一说|几句)?)|"
+    r"(?:先别写正文|不要写正文|暂停剧情|先不推进剧情|先聊聊剧情|场外(?:沟通|讨论|聊))|"
+    r"与(?:作者|导演|编剧|小此|泉此方).{0,8}(?:在场外)?(?:讨论|脑暴|沟通|商量)了.{0,14}(?:副本|方案|方向|点子|剧情))",
+    re.IGNORECASE,
+)
+
+# 用户与作者脑暴/挑方案/换副本的草案讨论信号
+_BRAINSTORM_USER_RE = re.compile(
+    r"(?:再换几个|换几个|再给(?:我)?几个|给(?:我)?(?:换|来|提供|列)几个|多给几个).{0,12}(?:副本|方案|方向|点子|剧情|剧本|设定|选项|动机|思路|大纲)|"
+    r"(?:这几个|这三个|这两个|前面那几个|上面那几个).{0,14}(?:有动机|不错|不太行|不行|换|再给|方案|方向|副本|点子)|"
+    r"(?:讨论(?:一下)?剧情|头脑风暴|构思(?:一下)?(?:副本|剧情|大纲|走向)|备选(?:副本|方案|方向|剧情))",
+    re.IGNORECASE,
+)
+
+# AI 以作者/导演/预设身份跳出故事回应的强信号
+_OOC_ASSISTANT_VOICE_RE = re.compile(
+    r"(?:收到啦|好的|明白啦|没问题|遵命|OK啦)\s*[!！~～，,\s]*(?:Master|主人|老板|大大|亲|老师)|"
+    r"(?:那咱|咱|我)再给\s*(?:Master|主人|你|您)\s*(?:换几个|列几个|提供几个|整几个)|"
+    r"(?:新副本方向|备选副本|备选方案|剧情方向如下|以下(?:是|为你提供).{0,14}(?:副本|方案|方向|点子|备选|选项))|"
+    r"(?:^|\n)\s*(?:【\s*OOC|\[OOC|\(\(OOC)",
+    re.IGNORECASE,
+)
+
+# AI 脑暴提案列表骨架（如 "1. 【...】 ... 2. 【...】" 或 "- 硬核动机 / - 为什么非去不可"）
+_BRAINSTORM_LIST_HEADER_RE = re.compile(
+    r"(?:^|\n)\s*(?:[1-9]\s*[\.、\)）]\s*(?:【|\[|\*\*)|方案\s*[一二三四五1-5]|方向\s*[一二三四五1-5]|副本\s*[一二三四五1-5])"
+)
+_BRAINSTORM_META_FIELD_RE = re.compile(
+    r"(?:硬核动机|为什么非去不可|核心卖点|预期爽点|备选方向|暗线推进向|副本方向|剧情走向提案|备选剧情)"
+)
+
+# 玩家对作者/导演下达的「长期写作规定 / 创作约束 / 已敲定设定」信号
+_WRITING_DIRECTIVE_RULE_RE = re.compile(
+    r"(?:以后|之后|往后|从现在起|接下来(?:都|全部|统一|不要|别|必须|保持|一律)|后续(?:都|剧情|写作|创作|一律|必须|不要|禁止|保持)|长期(?:遵守|保持))|"
+    r"(?:规定(?:一下)?|定(?:个|下)规矩|记住(?:以后|之后|这点|规矩|规则)|一律|严禁|禁止|不准|不要再写|别再写|绝不要写|绝不写|"
+    r"完全不走|不要走(?:无聊)?日常|必须(?:保持|做到|写|有|走)|统一(?:设定|采用|改为|保持)|"
+    r"(?:文风|笔风|画风|叙事|节奏|视角|字数|格式|人设)(?:要求|保持|改成|改为|偏向|约束|铁律|不能崩|统一)|"
+    r"就按(?:这个|这套|第[一二三四五1-5]个)(?:方案|方向|副本|设定)?(?:来|写|走|定下)|拍板|敲定(?:了|下来)?)",
+    re.IGNORECASE,
+)
+
+# 指向「写作/创作/作者层」而非故事内角色对话的元目标词
+_META_WRITING_TARGET_RE = re.compile(
+    r"(?:写|剧情|故事|副本|文风|画风|笔风|人设|视角|节奏|描写|细节|字数|格式|日常|流水账|推进|主线|暗线|"
+    r"动机|冲突|伏笔|设定|大纲|导演|作者|编剧|小此|泉此方|预设|AI|回复|输出|口癖|称呼|禁忌|雷区|风格|叙事|段落)",
+    re.IGNORECASE,
+)
+
+# 剥离用户发言中的场外开场壳子（提取纯净写作规定正文时使用）
+_OOC_SHELL_PREFIX_RE = re.compile(
+    r"^(?:[\(（]{2}\s*OOC[:：\s]*|【\s*OOC\s*】\s*|\[OOC\]\s*|"
+    r"直接(?:和|跟|同|找|与)[\u4e00-\u9fffA-Za-z0-9]{1,8}(?:对话|聊|聊聊|沟通|讨论|商量|说(?:一下|一说)?)[，,、：:\s]*|"
+    r"(?:跳出(?:角色|user|扮演|框架))[，,、：:\s]*|"
+    r"(?:(?:和|跟|与)(?:作者|导演|编剧|小此|泉此方)(?:说一下|对话|沟通))[，,、：:\s]*)",
+    re.IGNORECASE,
+)
+
+# 实体黑名单（常见代词/功能词/非实体高频片段）
+_ENTITY_STOPWORDS = frozenset({
+    "自己", "他们", "她们", "它们", "我们", "你们", "大家", "众人", "别人", "他人", "对方", "两人", "三人", "几人",
+    "有人", "无人", "没人", "这里", "那里", "哪里", "什么", "怎么", "为什么", "因为", "所以", "但是", "不过", "虽然",
+    "如果", "已经", "正在", "刚刚", "刚才", "现在", "以后", "之后", "之前", "今天", "明天", "昨天", "晚上", "白天",
+    "时候", "地方", "事情", "东西", "问题", "办法", "机会", "结果", "情况", "方向", "方案", "动机", "副本", "剧情",
+    "故事", "日常", "作者", "导演", "编剧", "预设", "系统", "玩家", "角色", "主角", "对话", "回复", "纪要", "内容",
+    "一点", "一些", "一下", "一边", "一面", "一起", "一直", "一定", "于是", "接着", "随后", "突然", "忽然", "立刻",
+    "马上", "似乎", "好像", "大概", "可能", "应该", "必须", "需要", "觉得", "认为", "知道", "明白", "发现", "看到",
+    "听到", "想到", "说道", "问道", "笑道", "点头", "摇头", "起身", "转身", "抬头", "低头", "伸手", "看着", "盯着",
+})
+
+# 从正文中提取真实出场人物姓名的动作/称呼主语模式
+_PERSON_ACTION_RE = re.compile(
+    r"(?:^|[，,。！？!?\s“”「」『』：:\n]|跟着|带着|陪着|拉着|和|跟|与|向|对|把|被|让|给|替)"
+    r"([\u4e00-\u9fff]{2,3})"
+    r"(?:没有|抬起|低下|转身|起身|皱眉|皱起|笑了|微笑|轻笑|冷笑|苦笑|点头|摇头|叹了|叹气|盯着|看着|望向|看向|"
+    r"说道|问道|答道|开口|低声|轻声|沉声|连忙|赶紧|立刻|马上|伸手|拿出|取出|掏出|递给|接过|握住|拉住|抱住|"
+    r"觉得|认为|决定|答应|承诺|告诉|提醒|警告|拦住|拉着|跟着|带着|陪着|帮着|站在|坐在|躺在|走到|走进|走出|回到|"
+    r"来到|离开|冲向|跑向|挥手|摆手|咬牙|愣了|怔了|挑眉|眨眼|撇嘴|哼了|顿了|迟疑|犹豫|沉默|发动|一起|一同)"
+)
+_PERSON_TITLE_SUFFIX_RE = re.compile(
+    r"(?:^|[，,。！？!?\s“”「」『』：:\n]|跟着|带着|陪着|拉着|和|跟|与|向|对|把|被|让|给|替)"
+    r"(小[\u4e00-\u9fff]|老[\u4e00-\u9fff]|阿[\u4e00-\u9fff]|"
+    r"[\u4e00-\u9fff]{1,3}(?:姐|哥|大叔|阿姨|爷爷|奶奶|店主|老板|老板娘|小姐|先生|医生|护士|教授|警官|队长|会长|部长|修女|女仆|管家|骑士|公主|王子|殿下))"
+)
+_LEADING_VERB_PREFIX_RE = re.compile(r"^(?:跟着|带着|陪着|拉着|看着|盯着|问|对|向|和|跟|与|把|被|让|给|替)")
+_BOOK_OR_PROPER_NOUN_RE = re.compile(r"[《【]([^》】]{2,12})[》】]")
+_BAD_ENTITY_PUNCT_RE = re.compile(r"[，,。！？!?；;：:“”\"'‘’\n\r\t]|^[-—–_*#•·]+")
+_MD_DECOR_RE = re.compile(r"\*\*([^*]+)\*\*")
+
+
+def normalize_entry_kind(raw: Any) -> str:
+    """规范化记忆条目类型：story（实际发生剧情）| writing_directive（与作者约定的长期写作规则）。"""
+    val = str(raw or "").strip().lower()
+    if val in ("writing_directive", "directive", "writing_rule", "author_rule", "rule", "ooc_rule"):
+        return ENTRY_KIND_WRITING_DIRECTIVE
+    return ENTRY_KIND_STORY
+
+
+def is_placeholder_user_name(name: str) -> bool:
+    s = str(name or "").strip()
+    if not s or len(s) > 24:
+        return True
+    if _PLACEHOLDER_USER_RE.match(s):
+        return True
+    # 纯 ASCII 且重复字符极多或无元音测试串（如 sssss / asdfg / qwert / xxxxx）
+    if s.isascii():
+        lower = s.lower()
+        if len(set(lower)) <= 2 and len(lower) >= 3:
+            return True
+    return False
+
+
+def looks_like_non_person_card_title(card_name: str, context_text: str = "") -> bool:
+    """判断角色卡标题是否更像剧本/场景/世界观/活动名称（而非具体出场人物姓名）。"""
+    cname = str(card_name or "").strip()
+    if not cname:
+        return True
+    if _NON_PERSON_CARD_KEYWORD_RE.search(cname):
+        return True
+    # 含斜杠、竖线、破折号、括号或过长（>6汉字）通常是剧本标题/合集名
+    if len(cname) > 10 or any(ch in cname for ch in ("/", "|", "｜", "—", "【", "】", "《", "》", "·", "：", ":")):
+        return True
+    if context_text:
+        # 若卡片名带有上下文，且在上下文中完全未作为正文内容出现，极大概率是场景/剧本卡名
+        if cname not in context_text:
+            return True
+    return False
+
+
+def _strip_card_speaker_prefix(text: str, char_name: str) -> str:
+    """剥离旧版压缩逻辑机械拼接的「卡片名: 」前缀（例如 `VTB拍卖会: 小糖...`）。"""
+    cleaned = str(text or "").strip()
+    cname = str(char_name or "").strip()
+    if not cleaned or not cname:
+        return cleaned
+    escaped = re.escape(cname)
+    # 去除句首以及句间被拼进去的 `卡片名:` / `卡片名：`
+    cleaned = re.sub(rf"(?:^|(?<=[\s。！？!?」』”]))\s*{escaped}\s*[:：]\s*", "", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    return cleaned
+
+
+def _is_valid_entity_term(
+    term: str,
+    *,
+    char_name: str = "",
+    user_name: str = "",
+    card_is_non_person: bool = False,
+) -> bool:
+    s = str(term or "").strip()
+    if len(s) < 2 or len(s) > 16:
+        return False
+    if _BAD_ENTITY_PUNCT_RE.search(s):
+        return False
+    if s in _ENTITY_STOPWORDS:
+        return False
+    if is_placeholder_user_name(s):
+        return False
+    if user_name and s.lower() == user_name.strip().lower() and is_placeholder_user_name(user_name):
+        return False
+    if char_name:
+        cn = char_name.strip()
+        if card_is_non_person and (s.lower() == cn.lower() or (len(cn) >= 3 and s in cn and len(s) >= len(cn) - 1)):
+            return False
+    return True
+
+
+def extract_clean_entities_from_story(
+    text: str,
+    *,
+    char_name: str = "",
+    user_name: str = "",
+    limit: int = 8,
+) -> List[str]:
+    """从故事正文中稳健抽取真实出场人物与核心专有名词（绝不把剧本卡名、乱码用户名或整句台词当实体）。"""
+    body = _MD_DECOR_RE.sub(r"\1", str(text or ""))
+    if not body.strip():
+        return []
+    card_non_person = looks_like_non_person_card_title(char_name, body)
+    scored: Counter = Counter()
+
+    # 1) 明确称呼模式（小糖、奶绿姐、猫猫店主、小琳等）权重最高
+    for m in _PERSON_TITLE_SUFFIX_RE.finditer(body):
+        cand = _LEADING_VERB_PREFIX_RE.sub("", m.group(1).strip())
+        if _is_valid_entity_term(cand, char_name=char_name, user_name=user_name, card_is_non_person=card_non_person):
+            scored[cand] += 3
+
+    # 2) 动作/伴随主语模式（奶绿抬起头、跟着奶绿一起、小糖没有再反对……）
+    for m in _PERSON_ACTION_RE.finditer(body):
+        cand = _LEADING_VERB_PREFIX_RE.sub("", m.group(1).strip())
+        if len(cand) >= 3 and cand[0] in ("但", "可", "而", "却", "正", "又", "也", "都", "才", "就", "只", "连", "那", "这", "她", "他", "我", "你"):
+            cand = cand[1:]
+        if _is_valid_entity_term(cand, char_name=char_name, user_name=user_name, card_is_non_person=card_non_person):
+            scored[cand] += 2
+
+    # 3) 《书名/地名/组织》或【专有名词】
+    for m in _BOOK_OR_PROPER_NOUN_RE.finditer(body):
+        cand = m.group(1).strip()
+        if _is_valid_entity_term(cand, char_name=char_name, user_name=user_name, card_is_non_person=card_non_person):
+            scored[cand] += 2
+
+    # 4) 仅当角色卡名确实像具体人名且正文中真实出现时才计入
+    cname = str(char_name or "").strip()
+    if cname and not card_non_person and cname in body:
+        scored[cname] += 2
+
+    # 5) 合并同根称呼（如同时出现 "奶绿" 和 "奶绿姐"，保留更高频或更核心者而不重复刷屏）
+    ranked = [k for k, _ in scored.most_common(limit * 2)]
+    out: List[str] = []
+    for item in ranked:
+        if any(item == prev for prev in out):
+            continue
+        out.append(item)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def classify_meta_dialogue_turn(
+    user_text: str,
+    assistant_text: str = "",
+    *,
+    char_name: str = "",
+) -> str:
+    """三态语义分流：识别本轮对话属于实际剧情、纯场外作者讨论，还是长期写作约定。
+
+    返回值：
+    - "story"：实际在故事世界里发生的剧情事件 → 写入剧情纪要与多维表/ACU 表格；
+    - "ooc_chat"：玩家跳出角色与作者/导演闲聊、评价或头脑风暴备选副本草案 → 严禁写入剧情纪要与表格；
+    - "writing_directive"：玩家向作者/导演明确规定后续长期写作要求/文风/人设禁区/拍板设定 → 独立归类入库统计并长期生效。
+    """
+    u = str(user_text or "").strip()
+    a = str(assistant_text or "").strip()
+    if not u and not a:
+        return "ooc_chat"
+
+    user_explicit_ooc = bool(_OOC_EXPLICIT_USER_RE.search(u))
+    user_brainstorm = bool(_BRAINSTORM_USER_RE.search(u))
+    asst_ooc_voice = bool(_OOC_ASSISTANT_VOICE_RE.search(a))
+    asst_list_cnt = len(_BRAINSTORM_LIST_HEADER_RE.findall(a))
+    asst_meta_fields = len(_BRAINSTORM_META_FIELD_RE.findall(a))
+    asst_looks_brainstorm = asst_ooc_voice or (asst_list_cnt >= 2 and asst_meta_fields >= 1) or (asst_meta_fields >= 2)
+
+    is_ooc_context = (
+        user_explicit_ooc
+        or (user_brainstorm and (not a or asst_looks_brainstorm))
+        or (asst_ooc_voice and (asst_list_cnt >= 1 or asst_meta_fields >= 1 or not u))
+        or (asst_list_cnt >= 2 and asst_meta_fields >= 2)
+    )
+
+    user_has_rule = bool(_WRITING_DIRECTIVE_RULE_RE.search(u))
+    user_has_meta_target = bool(_META_WRITING_TARGET_RE.search(u))
+
+    # 情形 1：处于场外/作者对话语境，同时用户下达了明确的长期写作规范或拍板设定 → writing_directive
+    if is_ooc_context and user_has_rule and (user_has_meta_target or user_explicit_ooc):
+        return ENTRY_KIND_WRITING_DIRECTIVE
+
+    # 情形 2：虽未写“直接和XX对话”，但用户直接对 AI/作者下达了清晰的元写作指令（如“以后不要再写无聊日常，文风保持冷峻”）
+    if (
+        not is_ooc_context
+        and u
+        and user_has_rule
+        and user_has_meta_target
+        and len(u) <= 320
+        and not any(q in u for q in ("「", "『", "“", '"'))
+        and re.search(r"(?:以后|之后|往后|后续|规定|严禁|禁止|不要再写|别再写|文风|人设|视角|节奏|作者|导演|小此|泉此方|AI)", u, re.IGNORECASE)
+        and re.search(r"(?:文风|笔风|画风|视角|字数|格式|人设|无聊日常|流水账|不要再写|别再写|绝不要写|规定.*写|以后.*写|作者|导演|预设|AI)", u, re.IGNORECASE)
+    ):
+        return ENTRY_KIND_WRITING_DIRECTIVE
+
+    # 情形 3：纯场外作者闲聊 / 剧情脑暴 / 备选方案草案 → 跳过不计入剧情
+    if is_ooc_context:
+        return "ooc_chat"
+
+    # 情形 4：兜底检查单条文本（无 user 配对，例如清洗旧纪要时仅传 summary）
+    if not u and a:
+        if _OOC_EXPLICIT_USER_RE.search(a) and _WRITING_DIRECTIVE_RULE_RE.search(a):
+            return ENTRY_KIND_WRITING_DIRECTIVE
+        if _OOC_EXPLICIT_USER_RE.search(a) or asst_looks_brainstorm:
+            return "ooc_chat"
+
+    return ENTRY_KIND_STORY
+
+
+def _extract_clean_directive_text(user_text: str) -> str:
+    """从玩家对作者的场外指令中提纯出核心长期写作规定（去掉 OOC 壳子与脑暴寒暄）。"""
+    txt = str(user_text or "").strip()
+    txt = _OOC_SHELL_PREFIX_RE.sub("", txt).strip()
+    txt = re.sub(r"[\)）]{2}\s*$", "", txt).strip()
+    txt = re.sub(r"\s+", " ", txt).strip("，,：:;； ")
+    return txt[:420]
+
+
+def filter_story_dialogue_for_tables(
+    dialogue_slice: Sequence[Dict[str, Any]],
+    *,
+    char_name: str = "",
+) -> List[Dict[str, Any]]:
+    """过滤掉纯场外作者讨论/脑暴草案与纯写作规定轮次，仅保留实际发生的剧情楼层供多维表/ACU 填表使用。"""
+    items = list(dialogue_slice)
+    if not items:
+        return []
+    kept: List[Dict[str, Any]] = []
+    i = 0
+    n = len(items)
+    while i < n:
+        cur = items[i]
+        role = str(cur.get("role") or "")
+        if role == "user" and i + 1 < n and str(items[i + 1].get("role") or "") == "assistant":
+            nxt = items[i + 1]
+            kind = classify_meta_dialogue_turn(
+                str(cur.get("content") or ""),
+                str(nxt.get("content") or ""),
+                char_name=char_name,
+            )
+            if kind == ENTRY_KIND_STORY:
+                kept.append(cur)
+                kept.append(nxt)
+            i += 2
+            continue
+        # 孤立消息（如开场白或单条 assistant/user）
+        if role == "user":
+            kind = classify_meta_dialogue_turn(str(cur.get("content") or ""), "", char_name=char_name)
+        else:
+            kind = classify_meta_dialogue_turn("", str(cur.get("content") or ""), char_name=char_name)
+        if kind == ENTRY_KIND_STORY:
+            kept.append(cur)
+        i += 1
+    return kept
+
+
+def sanitize_entry_payload(
+    *,
+    title: str,
+    summary: str,
+    recall_tags: Sequence[str],
+    entities: Sequence[str],
+    entry_kind: str = ENTRY_KIND_STORY,
+    char_name: str = "",
+    user_name: str = "",
+) -> Dict[str, Any]:
+    """统一净化记忆条目（兼用于 LLM 输出后处理与历史脏纪要一键清洗）。
+
+    返回值包含：
+    - action: "keep" | "reclassify_directive" | "drop_ooc"
+    - title / summary / recallTags / entities / entryKind / changed
+    """
+    norm_kind = normalize_entry_kind(entry_kind)
+    orig_title = str(title or "剧情纪要").strip()[:160]
+    orig_summary = str(summary or "").strip()
+    orig_tags = _normalize_tag_list(list(recall_tags or []), limit=16)
+    orig_ents = _normalize_tag_list(list(entities or []), limit=16)
+
+    clean_title = _strip_card_speaker_prefix(orig_title, char_name)
+    clean_summary = _strip_card_speaker_prefix(orig_summary, char_name)
+    # 同时去掉旧离线逻辑偶发拼入的乱码用户名机械前缀（如 `sssss：`）
+    uname = str(user_name or "").strip()
+    if uname and is_placeholder_user_name(uname):
+        u_esc = re.escape(uname)
+        clean_summary = re.sub(rf"(?:^|(?<=[\s。！？!?」』”]))\s*{u_esc}\s*[:：]\s*", "", clean_summary).strip()
+
+    card_non_person = looks_like_non_person_card_title(char_name, clean_summary)
+
+    # 净化 entities：剔除剧本卡名、占位/乱码用户名、含标点长句
+    clean_ents: List[str] = []
+    seen_ent: Set[str] = set()
+    for ent in orig_ents:
+        e = str(ent or "").strip()
+        if _is_valid_entity_term(e, char_name=char_name, user_name=user_name, card_is_non_person=card_non_person):
+            if e.lower() not in seen_ent:
+                seen_ent.add(e.lower())
+                clean_ents.append(e)
+
+    # 净化 recallTags：解析前缀，剔除指向非人物卡片名、乱码用户名和对话长句的脏标签
+    clean_tags: List[str] = []
+    seen_tag: Set[str] = set()
+    for tag in orig_tags:
+        t = str(tag or "").strip()
+        if not t:
+            continue
+        core = _strip_tag_prefix(t)
+        if not _is_valid_entity_term(core, char_name=char_name, user_name=user_name, card_is_non_person=card_non_person):
+            continue
+        if t.lower() not in seen_tag:
+            seen_tag.add(t.lower())
+            clean_tags.append(t)
+
+    # 若清洗后正文被识别为纯场外作者脑暴草案或写作约定，给出动作建议（仅对 story 条目复检）
+    action = "keep"
+    final_kind = norm_kind
+    if norm_kind == ENTRY_KIND_STORY:
+        recheck = classify_meta_dialogue_turn("", clean_summary, char_name=char_name)
+        if recheck == "ooc_chat":
+            action = "drop_ooc"
+        elif recheck == ENTRY_KIND_WRITING_DIRECTIVE:
+            action = "reclassify_directive"
+            final_kind = ENTRY_KIND_WRITING_DIRECTIVE
+
+    # 仅在有效剧情条目缺少干净实体时，用新版实体抽取补全真实人物（如小糖、奶绿）
+    if action != "drop_ooc" and final_kind == ENTRY_KIND_STORY and not clean_ents:
+        extracted_ents = extract_clean_entities_from_story(
+            clean_summary,
+            char_name=char_name,
+            user_name=user_name,
+            limit=6,
+        )
+        clean_ents = extracted_ents
+        for e in extracted_ents[:4]:
+            tag_item = f"人物:{e}"
+            if tag_item.lower() not in seen_tag:
+                seen_tag.add(tag_item.lower())
+                clean_tags.append(tag_item)
+    elif final_kind == ENTRY_KIND_WRITING_DIRECTIVE:
+        if not any("写作" in t or "约定" in t or "规则" in t for t in clean_tags):
+            clean_tags.insert(0, "约定:写作规则")
+        clean_tags = clean_tags[:12]
+
+    changed = (
+        clean_title != orig_title
+        or clean_summary != orig_summary
+        or clean_tags != orig_tags
+        or clean_ents != orig_ents
+        or final_kind != norm_kind
+    )
+    return {
+        "action": action,
+        "title": clean_title or orig_title or "剧情纪要",
+        "summary": clean_summary or orig_summary,
+        "recallTags": clean_tags[:16],
+        "entities": clean_ents[:16],
+        "entryKind": final_kind,
+        "changed": changed,
+    }
 
 
 def default_custom_tables() -> List[Dict[str, Any]]:
@@ -591,6 +1050,7 @@ def serialize_memory_entry(row: Any) -> Dict[str, Any]:
             "sourceEndSeq": int(row.get("sourceEndSeq") or row.get("source_end_seq") or 0),
             "title": str(row.get("title") or "剧情纪要").strip()[:160],
             "summary": str(row.get("summary") or "").strip(),
+            "entryKind": normalize_entry_kind(row.get("entryKind") or row.get("entry_kind")),
             "recallTags": _normalize_tag_list(row.get("recallTags") or row.get("recall_tags_json") or []),
             "entities": _normalize_tag_list(row.get("entities") or row.get("entities_json") or []),
             "importance": _clamp_int(row.get("importance"), 3, 1, 5),
@@ -607,6 +1067,7 @@ def serialize_memory_entry(row: Any) -> Dict[str, Any]:
         "sourceEndSeq": int(row.source_end_seq or 0),
         "title": (row.title or "剧情纪要").strip(),
         "summary": (row.summary or "").strip(),
+        "entryKind": normalize_entry_kind(getattr(row, "entry_kind", ENTRY_KIND_STORY)),
         "recallTags": _normalize_tag_list(row.recall_tags_json),
         "entities": _normalize_tag_list(row.entities_json),
         "importance": _clamp_int(row.importance, 3, 1, 5),
@@ -881,6 +1342,39 @@ def cosine_similarity(vec_a: Sequence[float], vec_b: Sequence[float]) -> float:
     return dot / denom if denom > 1e-12 else 0.0
 
 
+def format_writing_directives_for_prompt(
+    directives: Sequence[Dict[str, Any]],
+    *,
+    max_chars: int = 2400,
+) -> str:
+    """将「与作者/导演商定的长期写作约定」独立渲染为规则块（持续生效，绝不混入已发生剧情时间线）。"""
+    valid = [
+        d
+        for d in directives
+        if normalize_entry_kind(d.get("entryKind")) == ENTRY_KIND_WRITING_DIRECTIVE
+        and str(d.get("summary") or "").strip()
+    ]
+    if not valid:
+        return ""
+    ordered = sorted(valid, key=lambda x: (int(x.get("entryIndex") or 0), int(x.get("sourceEndSeq") or 0)))
+    lines: List[str] = []
+    used = 0
+    for idx_i, d in enumerate(ordered, start=1):
+        title = str(d.get("title") or "写作约定").strip()
+        summary = str(d.get("summary") or "").strip()
+        line = f"- [约定#{idx_i} · {title}] {summary}"
+        if used + len(line) > max_chars and lines:
+            break
+        lines.append(line)
+        used += len(line) + 1
+    if not lines:
+        return ""
+    return (
+        "【与作者/导演商定的长期写作约定（持续生效 · 属于创作规范而非已发生剧情，后续写作务必严格遵守）】\n"
+        + "\n".join(lines)
+    )
+
+
 def format_memory_entries_for_prompt(
     entries: List[Dict[str, Any]],
     *,
@@ -894,6 +1388,8 @@ def format_memory_entries_for_prompt(
     if entries:
         lines: List[str] = []
         for e in entries:
+            if normalize_entry_kind(e.get("entryKind")) == ENTRY_KIND_WRITING_DIRECTIVE:
+                continue
             idx = e.get("entryIndex", 0)
             title = str(e.get("title") or "剧情纪要").strip()
             summary = str(e.get("summary") or "").strip()
@@ -948,10 +1444,15 @@ def build_extraction_prompt(
     include_tags: Sequence[str] = (),
     exclude_tags: Sequence[str] = (),
 ) -> List[Dict[str, str]]:
-    """构造后台填表 AI 的结构化提取 Prompt（一次性产出纪要 + 召回标签 + 多维表更新）。"""
+    """构造后台填表 AI 的结构化提取 Prompt（一次性产出剧情纪要/写作约定三态分流 + 召回标签 + 多维表更新）。"""
     convo_lines: List[str] = []
+    clean_user_label = (
+        f"玩家输入({user_name})"
+        if user_name and not is_placeholder_user_name(user_name)
+        else "玩家输入"
+    )
     for item in dialogue_slice:
-        role_label = user_name if item.get("role") == "user" else char_name
+        role_label = clean_user_label if item.get("role") == "user" else "AI输出"
         seq = item.get("seq", 0)
         body = clean_story_text_for_extraction(
             item.get("content", ""),
@@ -959,12 +1460,20 @@ def build_extraction_prompt(
             exclude_tags=exclude_tags,
         )
         if body:
-            convo_lines.append(f"[楼层#{seq}] {role_label}：{body[:1600]}")
+            convo_lines.append(f"[楼层#{seq} · {role_label}]：\n{body[:1600]}")
 
+    recent_story = [e for e in existing_entries if normalize_entry_kind(e.get("entryKind")) == ENTRY_KIND_STORY]
+    recent_directives = [
+        e for e in existing_entries if normalize_entry_kind(e.get("entryKind")) == ENTRY_KIND_WRITING_DIRECTIVE
+    ]
     recent_entries_text = "\n".join(
         f"- #{e['entryIndex']} [{e['title']}] {e['summary'][:160]}"
-        for e in existing_entries[-8:]
-    ) or "（尚无历史纪要）"
+        for e in recent_story[-8:]
+    ) or "（尚无历史剧情纪要）"
+    recent_directives_text = "\n".join(
+        f"- #{e['entryIndex']} [{e['title']}] {e['summary'][:160]}"
+        for e in recent_directives[-6:]
+    ) or "（尚无已记录的作者写作约定）"
 
     table_specs: List[str] = []
     for tbl in custom_tables:
@@ -985,19 +1494,28 @@ def build_extraction_prompt(
 
     tag_rule = (
         '"recallTags": ["人物:xxx", "地点:xxx", "物品:xxx", "线索:xxx"], '
-        '"entities": ["人物或地点或核心实体名"], '
+        '"entities": ["正文真实出场人物或核心专有名词"], '
         if include_recall_tags
-        else '"recallTags": [], "entities": ["核心实体名"], '
+        else '"recallTags": [], "entities": ["正文真实出场人物或核心专有名词"], '
+    )
+
+    card_hint = (
+        f"当前角色卡标题为「{char_name}」。注意：卡片标题经常是剧本名、场景名、活动名或世界观合集名"
+        "（例如「VTB拍卖会」「末世求生」），并非故事中具体说话或行动的人物！"
+        if char_name
+        else "请注意从正文中准确识别故事里的真实出场人物姓名。"
     )
 
     system_msg = (
         "你是墨屿酒馆的后台「剧情记忆数据库填表引擎」。请严格根据新增对话，提炼客观事实，绝不杜撰、不续写剧情。\n"
-        "请只输出一个合法 JSON 对象（不要用 Markdown 说明包裹以外的多余废话），结构如下：\n"
+        f"{card_hint}\n"
+        "请只输出一个合法 JSON 对象（不要输出除 JSON 外的多余解释），结构如下：\n"
         "{\n"
         '  "entries": [\n'
         "    {\n"
-        '      "title": "6~18字事件短标题",\n'
-        '      "summary": "60~180字精炼事件纪要，保留时间/地点/因果/人物关系变化/获得物品与约定",\n'
+        '      "entryKind": "story 或 writing_directive",\n'
+        '      "title": "6~18字事件或约定短标题",\n'
+        '      "summary": "60~180字精炼内容",\n'
         f"      {tag_rule}"
         '      "importance": 3\n'
         "    }\n"
@@ -1007,15 +1525,27 @@ def build_extraction_prompt(
         '      "upsert": [{"id": "已有行id或留空新建", "cells": {"列key": "新值"}}],\n'
         '      "deleteIds": ["确实已失效且未锁定的旧行id"]\n'
         "    }\n"
-        "  }\n"
+        "  },\n"
+        '  "skippedReason": "若本批包含被忽略的纯场外作者讨论/脑暴草案，在此简述原因，否则留空字符串"\n'
         "}\n"
-        "重要约束：\n"
-        "1. importance 为 1~5 整数（1=日常过渡，3=正常剧情推进，5=重大转折/核心秘密/生死契约）。\n"
-        "2. recallTags 请覆盖该事件的关键人物名/外号、地点、物品、冲突主题与伏笔词（4~10个）。\n"
-        "3. locked=true 的表格行严禁修改或删除；无实质变动的表可省略。"
+        "必须严格遵守以下五条铁律：\n"
+        "1. 【严禁以卡代人】绝对禁止把角色卡标题（如剧本名/场景名）或无意义账号名当作故事人物名、"
+        "机械发言人前缀（绝不要写「卡片名: ...」）或填入人物表/entities/recallTags；除非正文中该词确为具体角色姓名。"
+        "人物必须从正文中真实识别（如小糖、奶绿、小琳、猫猫店主等）；严禁把整句带标点台词放进 entities。\n"
+        "2. 【纯场外作者对话/脑暴草案严禁入剧情】若某几楼是玩家跳出角色（OOC、直接和作者/导演/小此/泉此方等预设人格对话）"
+        "闲聊、评点剧情、讨论备选副本、头脑风暴「1. 【...】 2. 【...】 3. 【...】」等尚未实际发生的假设方案，"
+        "严禁当作已发生剧情写入 `story` 或写入 `tableUpdates`！若整批均为纯场外讨论，必须输出 `\"entries\": [], \"tableUpdates\": {}`。\n"
+        "3. 【作者写作规定必须独立入库】特殊情况：若玩家在场外对话中向作者/导演明确规定了「以后/后续要怎么写」"
+        "（例如文风要求、叙事节奏、人设铁律、禁区雷区、不要写无聊日常、必须强动机高冲突、已拍板敲定的长期设定），"
+        "必须单独提取为 `\"entryKind\": \"writing_directive\"` 的条目（importance 设为 4~5，只记录已定下的长期写作规则，"
+        "绝不把 AI 随手列举的未采用备选方案混进去），且同样不得写入已发生剧情大事记表。\n"
+        "4. 【已发生剧情正常提取】故事世界内真正发生的行动、对话、因果、关系变化、物品得失与伏笔，使用 `\"entryKind\": \"story\"`，"
+        "importance 为 1~5 整数，recallTags 覆盖关键真实人物、地点、物品与线索（4~10个）。\n"
+        "5. locked=true 的表格行严禁修改或删除；无实质变动的表可省略。"
     )
     user_msg = (
-        f"【最近已有纪要参考】\n{recent_entries_text}\n\n"
+        f"【最近已有剧情纪要参考】\n{recent_entries_text}\n\n"
+        f"【已记录的作者写作约定参考】\n{recent_directives_text}\n\n"
         f"【当前结构化表格】\n" + ("\n".join(table_specs) if table_specs else "（无启用表）") + "\n\n"
         f"【本次待提取的新增对话】\n" + "\n".join(convo_lines)
     )
@@ -1175,6 +1705,160 @@ def apply_table_updates(
     return tables
 
 
+def build_offline_heuristic_entries(
+    dialogue_slice: List[Dict[str, Any]],
+    *,
+    char_name: str,
+    user_name: str,
+    include_tags: Sequence[str] = (),
+    exclude_tags: Sequence[str] = (),
+) -> List[Dict[str, Any]]:
+    """无 LLM 辅助模型或网络离线时的三态本地提取兜底：
+    - 实际剧情轮（story）：提炼高信息量事实句与正文真实人物实体，绝不以角色卡名冒充人物或机械加「卡片名:」前缀；
+    - 纯场外作者讨论/脑暴草案（ooc_chat）：直接跳过，绝不写入剧情纪要；
+    - 长期写作约定（writing_directive）：独立提取玩家下达的写作规范，标记 entryKind='writing_directive' 持久化生效。
+    """
+    cleaned_raw: List[Dict[str, Any]] = []
+    for item in dialogue_slice:
+        seq = int(item.get("seq") or 0)
+        role = str(item.get("role") or "")
+        body = clean_story_text_for_extraction(
+            item.get("content", ""),
+            include_tags=include_tags,
+            exclude_tags=exclude_tags,
+        )
+        if body:
+            cleaned_raw.append({"seq": seq, "role": role, "content": body})
+    if not cleaned_raw:
+        return []
+
+    story_msgs: List[Tuple[int, str, str]] = []
+    directive_turns: List[Tuple[int, int, str]] = []
+
+    i = 0
+    n = len(cleaned_raw)
+    while i < n:
+        cur = cleaned_raw[i]
+        if cur["role"] == "user" and i + 1 < n and cleaned_raw[i + 1]["role"] == "assistant":
+            nxt = cleaned_raw[i + 1]
+            kind = classify_meta_dialogue_turn(cur["content"], nxt["content"], char_name=char_name)
+            if kind == ENTRY_KIND_WRITING_DIRECTIVE:
+                rule_txt = _extract_clean_directive_text(cur["content"])
+                if rule_txt:
+                    directive_turns.append((cur["seq"], nxt["seq"], rule_txt))
+            elif kind == ENTRY_KIND_STORY:
+                story_msgs.append((cur["seq"], "user", cur["content"]))
+                story_msgs.append((nxt["seq"], "assistant", nxt["content"]))
+            # ooc_chat 直接跳过
+            i += 2
+            continue
+
+        # 孤立消息处理
+        if cur["role"] == "user":
+            kind = classify_meta_dialogue_turn(cur["content"], "", char_name=char_name)
+        else:
+            kind = classify_meta_dialogue_turn("", cur["content"], char_name=char_name)
+        if kind == ENTRY_KIND_WRITING_DIRECTIVE:
+            rule_txt = _extract_clean_directive_text(cur["content"])
+            if rule_txt:
+                directive_turns.append((cur["seq"], cur["seq"], rule_txt))
+        elif kind == ENTRY_KIND_STORY:
+            story_msgs.append((cur["seq"], cur["role"], cur["content"]))
+        i += 1
+
+    results: List[Dict[str, Any]] = []
+
+    # 1) 生成实际发生的剧情纪要（仅当存在真实剧情轮时）
+    if story_msgs:
+        scored_sents: List[Tuple[int, int, str, str]] = []
+        for order_idx, (seq, role, body) in enumerate(story_msgs):
+            plain_body = _MD_DECOR_RE.sub(r"\1", body)
+            for sent in _SENTENCE_SPLIT_RE.findall(plain_body):
+                s = re.sub(r"^\s*[-*•]+\s*", "", sent.strip())
+                s = _strip_card_speaker_prefix(s, char_name)
+                if 6 <= len(s) <= 180:
+                    fact_hits = len(_FACT_HINT_RE.findall(s))
+                    # 优先完整叙述句而非裸露碎台词
+                    action_bonus = 2 if _PERSON_ACTION_RE.search(s) else 0
+                    quote_bonus = 1 if ("「" in s or "“" in s or "『" in s) else 0
+                    scored_sents.append((fact_hits * 3 + action_bonus + quote_bonus, order_idx, role, s))
+
+        if not scored_sents:
+            first_s = _strip_card_speaker_prefix(_MD_DECOR_RE.sub(r"\1", story_msgs[0][2]), char_name)[:160]
+            summary_text = first_s
+        else:
+            top = sorted(scored_sents, key=lambda x: (x[0], -x[1]), reverse=True)[:4]
+            top.sort(key=lambda x: x[1])
+            parts: List[str] = []
+            for _, _, role, s in top:
+                if role == "user":
+                    # 仅对非占位符用户名或简短行动标注玩家视角，绝不拼乱码用户名与剧本卡名
+                    if user_name and not is_placeholder_user_name(user_name) and user_name not in s:
+                        parts.append(f"{user_name}：{s}")
+                    else:
+                        parts.append(s)
+                else:
+                    # 绝不机械拼接 f"{char_name}："！保留正文真实人物主语
+                    parts.append(s)
+            summary_text = " ".join(parts)[:420]
+
+        seq_start = story_msgs[0][0]
+        seq_end = story_msgs[-1][0]
+        all_story_body = " ".join(b for _, _, b in story_msgs)
+        entities = extract_clean_entities_from_story(
+            all_story_body,
+            char_name=char_name,
+            user_name=user_name,
+            limit=8,
+        )
+        fact_words = list(dict.fromkeys(_FACT_HINT_RE.findall(all_story_body)))[:6]
+        tags = _normalize_tag_list(
+            [*(f"人物:{e}" for e in entities[:4]), *(f"线索:{w}" for w in fact_words[:4])],
+            limit=10,
+        )
+        title = f"L{seq_start}-L{seq_end} 压缩剧情纪要" if seq_start else "压缩剧情纪要"
+        results.append(
+            {
+                "entryKind": ENTRY_KIND_STORY,
+                "sourceStartSeq": seq_start,
+                "sourceEndSeq": seq_end,
+                "title": title[:160],
+                "summary": summary_text,
+                "recallTags": tags,
+                "entities": entities,
+                "importance": 3,
+            }
+        )
+
+    # 2) 生成作者写作约定条目（合并同批内连续的写作规范，独立入库）
+    if directive_turns:
+        d_start = directive_turns[0][0]
+        d_end = directive_turns[-1][1]
+        merged_rules = "；".join(dict.fromkeys(r for _, _, r in directive_turns))[:420]
+        rule_entities = extract_clean_entities_from_story(
+            merged_rules,
+            char_name=char_name,
+            user_name=user_name,
+            limit=4,
+        )
+        d_tags = _normalize_tag_list(["约定:写作规则", *(f"关联:{e}" for e in rule_entities)], limit=8)
+        d_title = f"L{d_start}-L{d_end} 作者写作约定" if d_start else "作者写作约定"
+        results.append(
+            {
+                "entryKind": ENTRY_KIND_WRITING_DIRECTIVE,
+                "sourceStartSeq": d_start,
+                "sourceEndSeq": d_end,
+                "title": d_title[:160],
+                "summary": merged_rules,
+                "recallTags": d_tags,
+                "entities": rule_entities,
+                "importance": 5,
+            }
+        )
+
+    return results
+
+
 def build_offline_heuristic_entry(
     dialogue_slice: List[Dict[str, Any]],
     *,
@@ -1183,57 +1867,15 @@ def build_offline_heuristic_entry(
     include_tags: Sequence[str] = (),
     exclude_tags: Sequence[str] = (),
 ) -> Optional[Dict[str, Any]]:
-    """无 LLM 辅助模型或网络离线时的确定性本地压缩兜底：提炼高信息量事实句与标签。"""
-    cleaned_msgs: List[Tuple[int, str, str]] = []
-    for item in dialogue_slice:
-        seq = int(item.get("seq") or 0)
-        speaker = user_name if item.get("role") == "user" else char_name
-        body = clean_story_text_for_extraction(
-            item.get("content", ""),
-            include_tags=include_tags,
-            exclude_tags=exclude_tags,
-        )
-        if body:
-            cleaned_msgs.append((seq, speaker, body))
-    if not cleaned_msgs:
-        return None
-
-    scored_sents: List[Tuple[int, int, str, str]] = []
-    for order_idx, (seq, speaker, body) in enumerate(cleaned_msgs):
-        for sent in _SENTENCE_SPLIT_RE.findall(body):
-            s = sent.strip()
-            if 6 <= len(s) <= 180:
-                fact_hits = len(_FACT_HINT_RE.findall(s))
-                quote_bonus = 1 if ("「" in s or "“" in s or "『" in s) else 0
-                scored_sents.append((fact_hits * 3 + quote_bonus, order_idx, speaker, s))
-
-    if not scored_sents:
-        first_s = cleaned_msgs[0][2][:120]
-        summary_text = f"{cleaned_msgs[0][1]}：{first_s}"
-    else:
-        top = sorted(scored_sents, key=lambda x: (x[0], -x[1]), reverse=True)[:4]
-        top.sort(key=lambda x: x[1])
-        summary_text = " ".join(f"{spk}：{s}" for _, _, spk, s in top)[:420]
-
-    seq_start = cleaned_msgs[0][0]
-    seq_end = cleaned_msgs[-1][0]
-    # 从高频实词抽取轻量本地召回标签
-    all_body = " ".join(b for _, _, b in cleaned_msgs)
-    quote_terms = re.findall(r"[「『《“]([^」』》”]{2,12})[」』》”]", all_body)
-    entities = _normalize_tag_list([char_name, user_name, *quote_terms[:6]], limit=8)
-    fact_words = list(dict.fromkeys(_FACT_HINT_RE.findall(all_body)))[:6]
-    tags = _normalize_tag_list(
-        [*(f"实体:{e}" for e in entities[:4]), *(f"线索:{w}" for w in fact_words[:4])],
-        limit=10,
+    """向后兼容单条本地兜底接口：返回三态本地提取的首条结果（若全为纯场外讨论则返回 None）。"""
+    items = build_offline_heuristic_entries(
+        dialogue_slice,
+        char_name=char_name,
+        user_name=user_name,
+        include_tags=include_tags,
+        exclude_tags=exclude_tags,
     )
-    title = f"L{seq_start}-L{seq_end} 压缩剧情纪要" if seq_start else "压缩剧情纪要"
-    return {
-        "title": title[:160],
-        "summary": summary_text,
-        "recallTags": tags,
-        "entities": entities,
-        "importance": 3,
-    }
+    return items[0] if items else None
 
 
 def export_memory_checkpoint(
@@ -1262,6 +1904,7 @@ def export_memory_checkpoint(
                 "sourceEndSeq": e["sourceEndSeq"],
                 "title": e["title"],
                 "summary": e["summary"],
+                "entryKind": normalize_entry_kind(e.get("entryKind")),
                 "recallTags": e["recallTags"],
                 "entities": e["entities"],
                 "importance": e["importance"],

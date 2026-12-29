@@ -1467,8 +1467,15 @@ async def _merge_archived(chat_id, user_id):
             digest = _digest(source[:end])
             prior = session.merged_summary if start else ""
             content = "\n".join(m["role"] + ": " + m["content"] for m in source[start:end] if m["content"])
-            prompts = [{"role":"system","content":"合并已有摘要和新增剧情，保留人物、道具、关系、约定及伏笔。限400个中文字，不续写。"},
-                       {"role":"user","content":"已有摘要：\n" + prior + "\n新增剧情：\n" + content}]
+            prompts = [{
+                "role": "system",
+                "content": (
+                    "合并已有摘要和新增剧情，保留正文真实出场人物、道具、关系、约定及伏笔。限400个中文字，不续写。"
+                    "注意：严禁把剧本/角色卡标题当作人物名；忽略玩家跳出角色与作者/导演的纯场外讨论或假设副本脑暴；"
+                    "若玩家向作者明确规定了后续长期写作要求，请单列「写作约定：…」保留，不混入已发生剧情。"
+                ),
+            },
+                       {"role": "user", "content": "已有摘要：\n" + prior + "\n新增剧情：\n" + content}]
             if estimate_messages_tokens(prompts) + 512 > _resolve_context_budget(db, user, session)["contextLimitTokens"]:
                 return
 

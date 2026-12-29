@@ -30,23 +30,30 @@ from ..engine.acu_sheets import (
     validate_acu_sheets_ddl,
 )
 from ..engine.memory_vault import (
+    ENTRY_KIND_STORY,
+    ENTRY_KIND_WRITING_DIRECTIVE,
     RECALL_MODE_META,
     append_memory_runtime_log,
     apply_table_updates,
     build_extraction_prompt,
     build_llm_logic_recall_prompt,
     build_macro_summary_prompt,
+    build_offline_heuristic_entries,
     build_offline_heuristic_entry,
     build_tag_backfill_prompt,
     clean_story_text_for_extraction,
     cosine_similarity,
     extract_json_object_from_llm,
+    filter_story_dialogue_for_tables,
     format_custom_tables_for_prompt,
     format_memory_entries_for_prompt,
+    format_writing_directives_for_prompt,
+    normalize_entry_kind,
     normalize_memory_aux_config,
     normalize_memory_db_config,
     recall_entries_classic,
     recall_entries_hybrid,
+    sanitize_entry_payload,
     serialize_memory_entry,
 )
 from ..engine.model_context import estimate_text_tokens
@@ -566,13 +573,28 @@ def get_effective_session_acu_sheets(config: Dict[str, Any]) -> Dict[str, Any]:
     return build_default_acu_sheets_from_custom_tables(config.get("customTables") or [])
 
 
+def _split_story_and_directives(
+    entries: List[Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """将结构化记忆条目拆分为「已发生剧情纪要」与「与作者商定的长期写作约定」，避免互相干扰。"""
+    story_entries: List[Dict[str, Any]] = []
+    directive_entries: List[Dict[str, Any]] = []
+    for e in entries:
+        if normalize_entry_kind(e.get("entryKind")) == ENTRY_KIND_WRITING_DIRECTIVE:
+            directive_entries.append(e)
+        else:
+            story_entries.append(e)
+    return story_entries, directive_entries
+
+
 def _decorate_vault_texts_with_acu_and_plot(
     *,
     config: Dict[str, Any],
     static_text: str,
     dynamic_text: str,
+    directives_text: str = "",
 ) -> Tuple[str, str]:
-    """叠加 ACU 可见表格（跳过 injectIntoWorldbook=False 隐身表）、剧情推进指引与 0TK 策略。"""
+    """叠加长期写作约定、ACU 可见表格（跳过 injectIntoWorldbook=False 隐身表）、剧情推进指引与 0TK 策略。"""
     acu_sheets = config.get("acuSheets")
     acu_block = ""
     if isinstance(acu_sheets, dict) and iter_sheets(acu_sheets):
@@ -587,8 +609,14 @@ def _decorate_vault_texts_with_acu_and_plot(
         if pa_prompt:
             plot_block = f"【剧情推进指引】\n{pa_prompt}"
 
-    final_static = "" if config.get("zeroTkMode") else static_text
-    dyn_parts = [x for x in (dynamic_text, acu_block, plot_block) if x and x.strip()]
+    clean_directives = str(directives_text or "").strip()
+    if config.get("zeroTkMode"):
+        # 0TK 模式下静态区留空，但仍把玩家定下的长期写作约定放入动态区确保始终遵守
+        final_static = ""
+        dyn_parts = [x for x in (clean_directives, dynamic_text, acu_block, plot_block) if x and x.strip()]
+    else:
+        final_static = "\n\n".join(x for x in (clean_directives, static_text) if x and x.strip())
+        dyn_parts = [x for x in (dynamic_text, acu_block, plot_block) if x and x.strip()]
     return final_static, "\n\n".join(dyn_parts)
 
 
@@ -607,9 +635,13 @@ def _recall_sync_for_turn(
             "staticText": "",
             "dynamicText": "",
             "selectedEntries": [],
+            "directiveEntries": [],
             "hits": [],
             "fallbackReason": "数据库接管总开关已关闭",
         }
+
+    story_entries, directive_entries = _split_story_and_directives(entries)
+    directives_block = format_writing_directives_for_prompt(directive_entries)
 
     tables = config.get("customTables") or []
     has_acu = isinstance(config.get("acuSheets"), dict) and bool(iter_sheets(config["acuSheets"]))
@@ -621,7 +653,7 @@ def _recall_sync_for_turn(
     if mode == "classic":
         if plot_on:
             macro, recent, hits = recall_entries_classic(
-                entries,
+                story_entries,
                 macro_summary=config.get("macroSummary", ""),
                 keep_recent=int(config.get("classicKeepRecent", 15)),
             )
@@ -637,6 +669,7 @@ def _recall_sync_for_turn(
             config=config,
             static_text=static_combined,
             dynamic_text=dynamic_tables,
+            directives_text=directives_block,
         )
         return {
             "mode": "classic",
@@ -644,13 +677,14 @@ def _recall_sync_for_turn(
             "staticText": final_static,
             "dynamicText": final_dynamic,
             "selectedEntries": recent,
+            "directiveEntries": directive_entries,
             "hits": hits,
             "fallbackReason": "",
         }
 
     if plot_on:
         selected, hits = recall_entries_hybrid(
-            entries,
+            story_entries,
             query_text,
             top_k=int(config.get("recallTopK", 20)),
             min_score=float(config.get("hybridMinScore", 0.18)),
@@ -667,6 +701,7 @@ def _recall_sync_for_turn(
         config=config,
         static_text=static_tables,
         dynamic_text=dyn_combined,
+        directives_text=directives_block,
     )
     return {
         "mode": mode,
@@ -674,6 +709,7 @@ def _recall_sync_for_turn(
         "staticText": final_static,
         "dynamicText": final_dynamic,
         "selectedEntries": selected,
+        "directiveEntries": directive_entries,
         "hits": hits,
         "fallbackReason": "" if mode == "hybrid" else "sync_preview_fallback",
     }
@@ -736,22 +772,55 @@ async def resolve_vault_memory_for_turn_async(
     if mode in ("classic", "hybrid") or not allow_remote_calls or not config.get("plotAdvanceEnabled", True):
         return _recall_sync_for_turn(config=config, entries=entries, query_text=query_text)
 
-    static_tables = format_custom_tables_for_prompt(tables, inject_mode="static")
-    dynamic_tables = format_custom_tables_for_prompt(tables, inject_mode="dynamic")
+    story_orm_rows = [
+        r for r in orm_rows if normalize_entry_kind(getattr(r, "entry_kind", ENTRY_KIND_STORY)) != ENTRY_KIND_WRITING_DIRECTIVE
+    ]
+    story_entries, directive_entries = _split_story_and_directives(entries)
+    directives_block = format_writing_directives_for_prompt(directive_entries)
+
+    has_acu = isinstance(acu_sheets, dict) and bool(iter_sheets(acu_sheets))
+    static_tables = "" if has_acu else format_custom_tables_for_prompt(tables, inject_mode="static")
+    dynamic_tables = "" if has_acu else format_custom_tables_for_prompt(tables, inject_mode="dynamic")
     top_k = int(config.get("recallTopK", 20))
+
+    # 若当前仅有写作约定/表格而尚无剧情纪要，直接输出无需白调远程召回接口
+    if not story_entries:
+        final_static, final_dynamic = _decorate_vault_texts_with_acu_and_plot(
+            config=config,
+            static_text=static_tables,
+            dynamic_text=dynamic_tables,
+            directives_text=directives_block,
+        )
+        return {
+            "mode": mode,
+            "effectiveMode": mode,
+            "staticText": final_static,
+            "dynamicText": final_dynamic,
+            "selectedEntries": [],
+            "directiveEntries": directive_entries,
+            "hits": [],
+            "fallbackReason": "",
+        }
 
     # ────────────── 模式 2：向量表格模式（vector） ──────────────
     if mode == "vector":
         vec_top_k = max(top_k, 30)
-        if len(entries) <= vec_top_k:
-            ordered = sorted(entries, key=lambda x: x["entryIndex"])
+        if len(story_entries) <= vec_top_k:
+            ordered = sorted(story_entries, key=lambda x: x["entryIndex"])
             dyn_mem = format_memory_entries_for_prompt(ordered, mode_label="向量表格模式")
+            final_static, final_dynamic = _decorate_vault_texts_with_acu_and_plot(
+                config=config,
+                static_text=static_tables,
+                dynamic_text="\n\n".join(x for x in (dyn_mem, dynamic_tables) if x),
+                directives_text=directives_block,
+            )
             return {
                 "mode": "vector",
                 "effectiveMode": "vector",
-                "staticText": static_tables,
-                "dynamicText": "\n\n".join(x for x in (dyn_mem, dynamic_tables) if x),
+                "staticText": final_static,
+                "dynamicText": final_dynamic,
                 "selectedEntries": ordered,
+                "directiveEntries": directive_entries,
                 "hits": [{"id": e["id"], "entryIndex": e["entryIndex"], "title": e["title"], "score": 1.0, "reason": "纪要少于30条全量注入"} for e in ordered],
                 "fallbackReason": "",
             }
@@ -764,20 +833,20 @@ async def resolve_vault_memory_for_turn_async(
                 q_vec = q_vecs[0]
                 target_model = str(emb_cfg.get("model") or "")
                 missing_idx = [
-                    i for i, r in enumerate(orm_rows)
+                    i for i, r in enumerate(story_orm_rows)
                     if not (r.embedding_json or "").strip() or r.embedding_model != target_model
                 ]
                 if missing_idx:
                     new_vecs = await fetch_external_embeddings(
-                        [f"{orm_rows[i].title}：{orm_rows[i].summary}" for i in missing_idx],
+                        [f"{story_orm_rows[i].title}：{story_orm_rows[i].summary}" for i in missing_idx],
                         emb_cfg,
                     )
                     if new_vecs and len(new_vecs) == len(missing_idx):
                         for i, vec in zip(missing_idx, new_vecs):
-                            orm_rows[i].embedding_json = json.dumps(vec, separators=(",", ":"))
-                            orm_rows[i].embedding_model = target_model
+                            story_orm_rows[i].embedding_json = json.dumps(vec, separators=(",", ":"))
+                            story_orm_rows[i].embedding_model = target_model
                         db.commit()
-                for i, r in enumerate(orm_rows):
+                for i, r in enumerate(story_orm_rows):
                     if (r.embedding_json or "").strip():
                         try:
                             vec = json.loads(r.embedding_json)
@@ -790,7 +859,7 @@ async def resolve_vault_memory_for_turn_async(
         if not ranked_pairs:
             local_ranked = rank_semantic_with_scores(
                 query_text or last_user_msg,
-                [f"{e['title']}：{e['summary']}" for e in entries],
+                [f"{e['title']}：{e['summary']}" for e in story_entries],
             )
             ranked_pairs = [(idx, float(sc)) for idx, sc in local_ranked]
 
@@ -803,7 +872,7 @@ async def resolve_vault_memory_for_turn_async(
         coarse = ranked_pairs[: min(60, len(ranked_pairs))]
         rerank_cfg = aux.get("rerank", {})
         if rerank_cfg.get("enabled") and rerank_cfg.get("apiKey"):
-            coarse_docs = [f"{entries[i]['title']}：{entries[i]['summary']}" for i, _ in coarse]
+            coarse_docs = [f"{story_entries[i]['title']}：{story_entries[i]['summary']}" for i, _ in coarse]
             rr = await fetch_external_rerank(query_text or last_user_msg, coarse_docs, rerank_cfg, top_n=vec_top_k)
             if rr:
                 final_pairs = [(coarse[pos][0], score) for pos, score in rr[:vec_top_k]]
@@ -812,13 +881,13 @@ async def resolve_vault_memory_for_turn_async(
         else:
             final_pairs = coarse[:vec_top_k]
 
-        final_pairs.sort(key=lambda pair: entries[pair[0]]["entryIndex"])
-        selected = [entries[i] for i, _ in final_pairs]
+        final_pairs.sort(key=lambda pair: story_entries[pair[0]]["entryIndex"])
+        selected = [story_entries[i] for i, _ in final_pairs]
         hits = [
             {
-                "id": entries[i]["id"],
-                "entryIndex": entries[i]["entryIndex"],
-                "title": entries[i]["title"],
+                "id": story_entries[i]["id"],
+                "entryIndex": story_entries[i]["entryIndex"],
+                "title": story_entries[i]["title"],
                 "score": round(score, 3),
                 "reason": "向量语义+重排召回" if rerank_cfg.get("enabled") else "向量语义召回",
             }
@@ -829,6 +898,7 @@ async def resolve_vault_memory_for_turn_async(
             config=config,
             static_text=static_tables,
             dynamic_text="\n\n".join(x for x in (dyn_mem, dynamic_tables) if x),
+            directives_text=directives_block,
         )
         return {
             "mode": "vector",
@@ -836,20 +906,21 @@ async def resolve_vault_memory_for_turn_async(
             "staticText": final_static,
             "dynamicText": final_dynamic,
             "selectedEntries": selected,
+            "directiveEntries": directive_entries,
             "hits": hits,
             "fallbackReason": "",
         }
 
     # ────────────── 模式 3 & 4：LLM 逻辑召回 / 交火模式 ──────────────
-    candidates = list(entries)
+    candidates = list(story_entries)
     stage_note = "LLM 逻辑召回"
     if mode == "crossfire":
         threshold = int(config.get("crossfireThreshold", 200))
         recent_keep = int(config.get("crossfireRecentKeep", 50))
-        if len(entries) >= threshold:
+        if len(story_entries) >= threshold:
             # 保底最近 50 条 + 较旧纪要向量/混合粗筛 + Rerank 收敛至 200 条目录
-            recent_tail = entries[-recent_keep:]
-            older_pool = entries[:-recent_keep]
+            recent_tail = story_entries[-recent_keep:]
+            older_pool = story_entries[:-recent_keep]
             older_budget = max(20, 200 - len(recent_tail))
             older_selected, _ = recall_entries_hybrid(
                 older_pool,
@@ -929,6 +1000,7 @@ async def resolve_vault_memory_for_turn_async(
             config=config,
             static_text=static_tables,
             dynamic_text="\n\n".join(x for x in (dyn_mem, dynamic_tables) if x),
+            directives_text=directives_block,
         )
         return {
             "mode": mode,
@@ -936,6 +1008,7 @@ async def resolve_vault_memory_for_turn_async(
             "staticText": final_static,
             "dynamicText": final_dynamic,
             "selectedEntries": selected,
+            "directiveEntries": directive_entries,
             "hits": hits,
             "fallbackReason": "",
         }
@@ -1020,6 +1093,14 @@ async def extract_memory_for_range(
     created_entries: List[Dict[str, Any]] = []
     tables_updated = False
     used_llm = False
+    skipped_ooc_batches = 0
+    directives_created = 0
+    stories_created = 0
+    existing_directive_sigs = {
+        "".join(str(e.get("summary") or "").split()).lower()
+        for e in existing_serialized
+        if normalize_entry_kind(e.get("entryKind")) == ENTRY_KIND_WRITING_DIRECTIVE
+    }
 
     for offset in range(0, len(dialogue_slice), batch_msg_size):
         batch = dialogue_slice[offset : offset + batch_msg_size]
@@ -1027,6 +1108,8 @@ async def extract_memory_for_range(
         b_end = batch[-1]["seq"]
         parsed_entries: List[Dict[str, Any]] = []
         table_patch: Optional[Dict[str, Any]] = None
+        llm_succeeded = False
+        batch_skipped_reason = ""
 
         if user_snap is not None:
             prompts = build_extraction_prompt(
@@ -1052,39 +1135,99 @@ async def extract_memory_for_range(
                 obj = extract_json_object_from_llm(raw)
                 if isinstance(obj, dict):
                     used_llm = True
+                    llm_succeeded = True
+                    batch_skipped_reason = str(obj.get("skippedReason") or "").strip()[:160]
                     raw_ents = obj.get("entries")
                     if isinstance(raw_ents, list):
-                        for item in raw_ents[:4]:
-                            if isinstance(item, dict) and str(item.get("summary") or "").strip():
-                                parsed_entries.append(item)
+                        for item in raw_ents[:6]:
+                            if not isinstance(item, dict) or not str(item.get("summary") or "").strip():
+                                continue
+                            raw_kind = normalize_entry_kind(item.get("entryKind") or item.get("entry_kind"))
+                            cleaned = sanitize_entry_payload(
+                                title=str(item.get("title") or "").strip(),
+                                summary=str(item.get("summary") or "").strip(),
+                                recall_tags=item.get("recallTags") or [],
+                                entities=item.get("entities") or [],
+                                entry_kind=raw_kind,
+                                char_name=character.name,
+                                user_name=user.nickname or "",
+                            )
+                            if cleaned["action"] == "drop_ooc":
+                                continue
+                            parsed_entries.append(
+                                {
+                                    "entryKind": cleaned["entryKind"],
+                                    "sourceStartSeq": int(item.get("sourceStartSeq") or b_start),
+                                    "sourceEndSeq": int(item.get("sourceEndSeq") or b_end),
+                                    "title": cleaned["title"],
+                                    "summary": cleaned["summary"],
+                                    "recallTags": cleaned["recallTags"],
+                                    "entities": cleaned["entities"],
+                                    "importance": item.get("importance") or (5 if cleaned["entryKind"] == ENTRY_KIND_WRITING_DIRECTIVE else 3),
+                                }
+                            )
                     if isinstance(obj.get("tableUpdates"), dict):
-                        table_patch = obj["tableUpdates"]
+                        # 仅当本批包含实际发生剧情时才允许更新剧情多维表，防止纯场外讨论污染表格
+                        story_batch = filter_story_dialogue_for_tables(batch, char_name=character.name)
+                        if story_batch or any(
+                            normalize_entry_kind(x.get("entryKind")) == ENTRY_KIND_STORY for x in parsed_entries
+                        ):
+                            table_patch = obj["tableUpdates"]
             except Exception as exc:
                 logger.warning("记忆库 LLM 填表失败，改用本地启发式兜底：%s", exc)
 
-        if not parsed_entries:
-            fallback = build_offline_heuristic_entry(
+        # 关键修复：只有 LLM 未配置或调用/解析失败时才回退本地兜底！
+        # 若 LLM 已成功解析且有意返回 entries=[]（如本批全为纯场外作者脑暴），绝不强塞假纪要！
+        if not llm_succeeded:
+            fallbacks = build_offline_heuristic_entries(
                 batch,
                 char_name=character.name,
                 user_name=user.nickname or "旅人",
                 include_tags=config.get("extractTagsInclude") or (),
                 exclude_tags=config.get("extractTagsExclude") or (),
             )
-            if fallback:
-                parsed_entries.append(fallback)
+            parsed_entries.extend(fallbacks)
+
+        if not parsed_entries:
+            skipped_ooc_batches += 1
+            reason_note = batch_skipped_reason or "本批为纯场外作者讨论/剧情脑暴草案，未实际发生剧情"
+            append_memory_runtime_log(
+                config,
+                level="info",
+                stage="extract",
+                message=f"跳过楼层 L{b_start}-L{b_end}：{reason_note}",
+            )
 
         for item in parsed_entries:
+            entry_kind = normalize_entry_kind(item.get("entryKind"))
+            summary_str = str(item.get("summary") or "").strip()[:1200]
+            if not summary_str:
+                continue
+            if entry_kind == ENTRY_KIND_WRITING_DIRECTIVE:
+                sig = "".join(summary_str.split()).lower()
+                if sig in existing_directive_sigs:
+                    continue
+                existing_directive_sigs.add(sig)
+                directives_created += 1
+                default_title = f"L{b_start}-L{b_end} 作者写作约定"
+                imp = max(4, min(5, int(item.get("importance") or 5)))
+            else:
+                stories_created += 1
+                default_title = f"L{b_start}-L{b_end} 剧情纪要"
+                imp = max(1, min(5, int(item.get("importance") or 3)))
+
             ent_row = ChatMemoryEntry(
                 chat_id=session.id,
                 worldline_id=wl_id,
                 entry_index=next_index,
-                source_start_seq=b_start,
-                source_end_seq=b_end,
-                title=str(item.get("title") or f"L{b_start}-L{b_end} 剧情纪要").strip()[:160],
-                summary=str(item.get("summary") or "").strip()[:1200],
+                source_start_seq=int(item.get("sourceStartSeq") or b_start),
+                source_end_seq=int(item.get("sourceEndSeq") or b_end),
+                title=str(item.get("title") or default_title).strip()[:160],
+                summary=summary_str,
+                entry_kind=entry_kind,
                 recall_tags_json=json.dumps(item.get("recallTags") or [], ensure_ascii=False),
                 entities_json=json.dumps(item.get("entities") or [], ensure_ascii=False),
-                importance=max(1, min(5, int(item.get("importance") or 3))),
+                importance=imp,
                 locked=False,
                 archived_in_macro=False,
             )
@@ -1105,11 +1248,13 @@ async def extract_memory_for_range(
 
         config["lastExtractedSeq"] = max(config["lastExtractedSeq"], b_end)
 
+    skip_note = f"，跳过纯场外讨论 {skipped_ooc_batches} 批" if skipped_ooc_batches else ""
+    dir_note = f"（含写作约定 {directives_created} 条）" if directives_created else ""
     append_memory_runtime_log(
         config,
         level="info",
         stage="extract",
-        message=f"完成结构化纪要填表：新增 {len(created_entries)} 条（{'辅助LLM' if used_llm else '本地兜底'}），推进至楼层 #{config['lastExtractedSeq']}",
+        message=f"完成结构化纪要填表：新增 {len(created_entries)} 条{dir_note}（{'辅助LLM' if used_llm else '本地兜底'}）{skip_note}，推进至楼层 #{config['lastExtractedSeq']}",
     )
     session.memory_db_json = json.dumps(config, ensure_ascii=False)
     session.memory_version += 1
@@ -1122,20 +1267,38 @@ async def extract_memory_for_range(
         and isinstance(config.get("acuSheets"), dict)
         and iter_sheets(config["acuSheets"])
     ):
-        sql_fill_res = await fill_acu_sheets_sql_async(
-            db,
-            user,
-            session,
-            character,
-            recent_messages=dialogue_slice[-max(4, int(config.get("contextDepth", 6))):],
-            init_only=False,
-            use_llm=True,
+        story_tail = filter_story_dialogue_for_tables(
+            dialogue_slice[-max(4, int(config.get("contextDepth", 6))):],
+            char_name=character.name,
         )
-        if sql_fill_res.get("changedTables"):
-            tables_updated = True
+        if story_tail:
+            sql_fill_res = await fill_acu_sheets_sql_async(
+                db,
+                user,
+                session,
+                character,
+                recent_messages=story_tail,
+                init_only=False,
+                use_llm=True,
+            )
+            if sql_fill_res.get("changedTables"):
+                tables_updated = True
+        else:
+            sql_fill_res = {
+                "ok": True,
+                "executed": 0,
+                "failed": 0,
+                "changedTables": [],
+                "errors": [],
+                "skippedOoc": True,
+                "message": "近期楼层为场外作者讨论，跳过数据库表格更新",
+            }
 
     return {
         "created": len(created_entries),
+        "storiesCreated": stories_created,
+        "directivesCreated": directives_created,
+        "skippedOocBatches": skipped_ooc_batches,
         "entries": created_entries,
         "tablesUpdated": tables_updated,
         "lastExtractedSeq": config["lastExtractedSeq"],
@@ -1196,6 +1359,28 @@ async def fill_acu_sheets_sql_async(
             for r in all_done[-depth:]
             if _extract_msg_text(r)
         ]
+
+    # 过滤掉纯场外作者讨论/脑暴草案，防止未发生方案污染 ACU 剧情表
+    filtered_recent = filter_story_dialogue_for_tables(recent_messages, char_name=character.name)
+    if not init_only and recent_messages and not filtered_recent:
+        append_memory_runtime_log(
+            config,
+            level="info",
+            stage="sql_fill",
+            message="本轮近期楼层均为场外作者讨论/脑暴草案，跳过 SQL 数据库表格更新",
+        )
+        session.memory_db_json = json.dumps(config, ensure_ascii=False)
+        db.commit()
+        return {
+            "ok": True,
+            "executed": 0,
+            "failed": 0,
+            "changedTables": [],
+            "errors": [],
+            "skippedOoc": True,
+            "message": "本轮近期楼层均为场外作者讨论，已跳过 SQL 填表",
+        }
+    recent_messages = filtered_recent if filtered_recent else recent_messages
 
     if not use_llm:
         return {"ok": True, "executed": 0, "failed": 0, "changedTables": [], "errors": [], "message": "未启用 LLM 填表"}
@@ -1415,7 +1600,13 @@ async def backfill_memory_for_mode(
 
     if target_mode == "classic":
         keep_n = int(config.get("classicKeepRecent", 15))
-        unarchived = [r for r in rows if not r.archived_in_macro]
+        # 保护「作者写作约定」不被归档压缩进剧情大总结
+        unarchived = [
+            r
+            for r in rows
+            if not r.archived_in_macro
+            and normalize_entry_kind(getattr(r, "entry_kind", ENTRY_KIND_STORY)) != ENTRY_KIND_WRITING_DIRECTIVE
+        ]
         if len(unarchived) <= keep_n:
             return {"updated": 0, "macroSummary": config["macroSummary"], "message": f"当前未归档纪要仅 {len(unarchived)} 条，无需压缩大总结"}
         to_archive = unarchived[:-keep_n]
@@ -1666,6 +1857,94 @@ def _is_row_hidden(row: ChatMessageEntity) -> bool:
         return bool(isinstance(meta, dict) and meta.get("is_hidden", False))
     except Exception:
         return False
+
+
+def sanitize_legacy_memory_entries(
+    db: Session,
+    user: User,
+    session: ChatSession,
+    character: Character,
+) -> Dict[str, Any]:
+    """一键清洗当前世界线历史脏纪要：
+    1. 剥离旧版机械拼接的「卡片名:」前缀与乱码用户名/台词长句垃圾实体标签，并补齐正文真实人物；
+    2. 剔除被旧版误写入剧情的纯场外作者脑暴草案；
+    3. 将包含明确长期写作规定的未锁定旧条目自动重分类为 writing_directive（写作约定）；
+    4. 严格跳过 locked=True 的人工锁定条目，绝不篡改用户手工保存内容。
+    """
+    aux = normalize_memory_aux_config(getattr(user, "memory_aux_config_json", "{}"))
+    config = normalize_memory_db_config(
+        getattr(session, "memory_db_json", "{}"),
+        default_recall_mode=aux.get("defaultRecallMode", "hybrid"),
+    )
+    wl_id = get_active_worldline_id(session)
+    rows = load_session_memory_entries(db, session.id, wl_id)
+
+    cleaned_count = 0
+    removed_ooc_count = 0
+    reclassified_count = 0
+    skipped_locked_count = 0
+
+    for r in rows:
+        if r.locked:
+            skipped_locked_count += 1
+            continue
+        orig_tags = json.loads(r.recall_tags_json or "[]") if (r.recall_tags_json or "").strip() else []
+        orig_ents = json.loads(r.entities_json or "[]") if (r.entities_json or "").strip() else []
+        res = sanitize_entry_payload(
+            title=r.title or "",
+            summary=r.summary or "",
+            recall_tags=orig_tags if isinstance(orig_tags, list) else [],
+            entities=orig_ents if isinstance(orig_ents, list) else [],
+            entry_kind=getattr(r, "entry_kind", ENTRY_KIND_STORY),
+            char_name=character.name,
+            user_name=user.nickname or "",
+        )
+        if res["action"] == "drop_ooc":
+            db.delete(r)
+            removed_ooc_count += 1
+            continue
+        if res["action"] == "reclassify_directive":
+            r.entry_kind = ENTRY_KIND_WRITING_DIRECTIVE
+            r.importance = max(4, int(r.importance or 4))
+            reclassified_count += 1
+        if res["changed"]:
+            r.title = res["title"][:160]
+            r.summary = res["summary"][:1200]
+            r.entry_kind = res["entryKind"]
+            r.recall_tags_json = json.dumps(res["recallTags"], ensure_ascii=False)
+            r.entities_json = json.dumps(res["entities"], ensure_ascii=False)
+            r.embedding_json = ""
+            r.updated_at = _now()
+            cleaned_count += 1
+
+    total_touched = cleaned_count + removed_ooc_count + reclassified_count
+    if total_touched > 0:
+        append_memory_runtime_log(
+            config,
+            level="info",
+            stage="sanitize",
+            message=(
+                f"历史纪要清洗完成：净化前缀/实体 {cleaned_count} 条，"
+                f"移除误入场外脑暴 {removed_ooc_count} 条，转归写作约定 {reclassified_count} 条"
+            ),
+        )
+        session.memory_db_json = json.dumps(config, ensure_ascii=False)
+        session.memory_version += 1
+        db.commit()
+
+    return {
+        "scanned": len(rows),
+        "cleanedEntries": cleaned_count,
+        "removedOoc": removed_ooc_count,
+        "reclassifiedDirectives": reclassified_count,
+        "skippedLocked": skipped_locked_count,
+        "message": (
+            f"已扫描 {len(rows)} 条纪要：净化卡片前缀/标签 {cleaned_count} 条，"
+            f"剔除场外脑暴 {removed_ooc_count} 条，归类写作约定 {reclassified_count} 条"
+            if total_touched > 0
+            else f"已扫描 {len(rows)} 条纪要，未发现需要清洗的卡片名前缀或场外讨论脏数据"
+        ),
+    }
 
 
 def rollback_memory_entries_after_seq(

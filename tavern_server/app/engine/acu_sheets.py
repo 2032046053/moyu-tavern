@@ -1077,19 +1077,27 @@ def build_acu_sql_fill_prompt(
     story_lines: List[str] = []
     for m in recent_messages:
         role = m.get("role", "")
-        speaker = user_name if role == "user" else (character_name if role == "assistant" else "系统")
+        speaker = "玩家输入" if role == "user" else ("AI输出" if role == "assistant" else "系统")
         txt = str(m.get("content") or "").strip()
         if txt:
-            story_lines.append(f"[楼层#{m.get('seq', 0)} {speaker}]：{txt[:2600]}")
+            story_lines.append(f"[楼层#{m.get('seq', 0)} · {speaker}]：\n{txt[:2600]}")
 
+    card_hint = (
+        f"当前角色卡标题为「{character_name}」（注意：卡片标题常为剧本/场景/世界观名，不一定是具体人物姓名）。"
+        if character_name
+        else "请从正文中识别真实出场人物姓名。"
+    )
     sys_prompt = (
         "你是墨屿酒馆内置的 SQLite 结构化剧情数据库维护员（奶·数据库 SQL 模式）。\n"
+        f"{card_hint}\n"
         "严格根据提供的 DDL、表规则与最新剧情对话，仅输出合法的 SQLite `INSERT` / `UPDATE` / `DELETE` 语句来更新需要变动的表格。\n"
         "硬性约束：\n"
         "1. 所有语句必须严格遵守各表 DDL 中的 `NOT NULL`、`CHECK(...)`、`GLOB` 格式与长度上限；\n"
         "2. 仅操作下方列出的可写表，禁止凭空编造表名或列名，禁止输出 `CREATE`/`DROP`/`ALTER`/`PRAGMA`；\n"
         "3. 字符串内部若有英文单引号请写为 `''`；无变动的表不需要输出 SQL；\n"
-        "4. 将全部 SQL 语句放在一个 ```sql ... ``` 代码块中输出，不要夹杂多余解释。"
+        "4. 【严禁以卡代人】严禁将角色卡标题（如剧本/场景名）当作具体人物写入人物/主角/NPC/关系/事件表，除非正文中该词确为人物本名；必须填写正文真实人物名；\n"
+        "5. 【严禁将场外作者讨论写入剧情表】若对话是玩家跳出角色与作者/导演/预设人格（如 OOC、小此、泉此方、Master）讨论剧情、脑暴备选副本或商定写作规则，并未在故事世界实际发生，严禁将其写入任何剧情/事件/人物状态表（若近期楼层均无实际发生剧情，请勿输出任何 SQL）；\n"
+        "6. 将全部 SQL 语句放在一个 ```sql ... ``` 代码块中输出，不要夹杂多余解释。"
     )
 
     user_parts = [

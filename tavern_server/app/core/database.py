@@ -135,6 +135,9 @@ def run_lightweight_migrations() -> None:
             "companion_friends": {
                 "last_proactive_at": "DATETIME",
             },
+            "chat_memory_entries": {
+                "entry_kind": "VARCHAR(24) NOT NULL DEFAULT 'story'",
+            },
         }
         for table, fields in additions.items():
             if table in tables:

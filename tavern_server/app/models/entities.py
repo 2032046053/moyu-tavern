@@ -219,6 +219,7 @@ class ChatMemoryEntry(Base):
     source_end_seq: Mapped[int] = mapped_column(Integer, default=0)
     title: Mapped[str] = mapped_column(String(160), default="剧情纪要")
     summary: Mapped[str] = mapped_column(Text, default="")
+    entry_kind: Mapped[str] = mapped_column(String(24), default="story", index=True)  # story | writing_directive
     recall_tags_json: Mapped[str] = mapped_column(Text, default="[]")
     entities_json: Mapped[str] = mapped_column(Text, default="[]")
     importance: Mapped[int] = mapped_column(Integer, default=3)  # 1~5

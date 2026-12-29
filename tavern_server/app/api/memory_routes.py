@@ -30,6 +30,8 @@ from ..engine.agent_worldbook import (
     skillize_entries_batch,
 )
 from ..engine.memory_vault import (
+    ENTRY_KIND_STORY,
+    ENTRY_KIND_WRITING_DIRECTIVE,
     RECALL_MODES,
     RECALL_MODE_META,
     append_memory_runtime_log,
@@ -37,6 +39,7 @@ from ..engine.memory_vault import (
     mask_memory_aux_config,
     merge_memory_aux_config,
     normalize_custom_tables,
+    normalize_entry_kind,
     normalize_memory_aux_config,
     normalize_memory_db_config,
     serialize_memory_entry,
@@ -68,6 +71,7 @@ from ..services.memory_service import (
     load_user_template_presets,
     resolve_aux_llm_target,
     run_aux_llm_completion,
+    sanitize_legacy_memory_entries,
     save_user_template_preset,
     set_messages_hidden_state,
 )
@@ -388,6 +392,7 @@ class AcuSqlConsoleRequest(BaseModel):
 class MemoryEntryCreateRequest(BaseModel):
     title: str = Field(min_length=1, max_length=160)
     summary: str = Field(min_length=1, max_length=2000)
+    entryKind: str = Field(default=ENTRY_KIND_STORY)
     recallTags: List[str] = Field(default_factory=list)
     entities: List[str] = Field(default_factory=list)
     importance: int = Field(default=3, ge=1, le=5)
@@ -399,6 +404,7 @@ class MemoryEntryCreateRequest(BaseModel):
 class MemoryEntryUpdateRequest(BaseModel):
     title: Optional[str] = Field(default=None, min_length=1, max_length=160)
     summary: Optional[str] = Field(default=None, min_length=1, max_length=2000)
+    entryKind: Optional[str] = None
     recallTags: Optional[List[str]] = None
     entities: Optional[List[str]] = None
     importance: Optional[int] = Field(default=None, ge=1, le=5)
@@ -455,9 +461,13 @@ def get_chat_memory_vault(
     )
     wl_id = get_active_worldline_id(session)
     entries = [serialize_memory_entry(r) for r in load_session_memory_entries(db, session.id, wl_id)]
+    story_count = sum(1 for e in entries if e.get("entryKind") != ENTRY_KIND_WRITING_DIRECTIVE)
+    directive_count = sum(1 for e in entries if e.get("entryKind") == ENTRY_KIND_WRITING_DIRECTIVE)
     missing_tags = sum(1 for e in entries if not e["recallTags"])
     missing_embeddings = sum(1 for e in entries if not e["hasEmbedding"])
-    unarchived_count = sum(1 for e in entries if not e["archivedInMacro"])
+    unarchived_count = sum(
+        1 for e in entries if not e["archivedInMacro"] and e.get("entryKind") != ENTRY_KIND_WRITING_DIRECTIVE
+    )
     msg_stats = _session_message_stats(db, session.id)
 
     acu_sheets = config.get("acuSheets") if isinstance(config.get("acuSheets"), dict) else {}
@@ -547,6 +557,8 @@ def get_chat_memory_vault(
         "stats": {
             **msg_stats,
             "entryCount": len(entries),
+            "storyCount": story_count,
+            "directiveCount": directive_count,
             "missingRecallTagsCount": missing_tags,
             "missingEmbeddingsCount": missing_embeddings,
             "unarchivedEntriesCount": unarchived_count,
@@ -596,7 +608,15 @@ def update_chat_memory_vault_config(
     if config["recallMode"] == "hybrid":
         needs_backfill = any(not e["recallTags"] for e in entries)
     elif config["recallMode"] == "classic":
-        needs_backfill = sum(1 for e in entries if not e["archivedInMacro"]) > config["classicKeepRecent"]
+        needs_backfill = (
+            sum(
+                1
+                for e in entries
+                if not e["archivedInMacro"]
+                and e.get("entryKind") != ENTRY_KIND_WRITING_DIRECTIVE
+            )
+            > config["classicKeepRecent"]
+        )
     elif config["recallMode"] in ("vector", "crossfire"):
         needs_backfill = bool(aux["embedding"].get("enabled")) and any(not e["hasEmbedding"] for e in entries)
 
@@ -627,6 +647,7 @@ def create_chat_memory_entry(
         source_end_seq=req.sourceEndSeq,
         title=req.title.strip(),
         summary=req.summary.strip(),
+        entry_kind=normalize_entry_kind(req.entryKind),
         recall_tags_json=json.dumps([t.strip() for t in req.recallTags if t.strip()][:16], ensure_ascii=False),
         entities_json=json.dumps([e.strip() for e in req.entities if e.strip()][:16], ensure_ascii=False),
         importance=req.importance,
@@ -657,6 +678,8 @@ def update_chat_memory_entry(
     if req.summary is not None:
         row.summary = req.summary.strip()
         row.embedding_json = ""
+    if req.entryKind is not None:
+        row.entry_kind = normalize_entry_kind(req.entryKind)
     if req.recallTags is not None:
         row.recall_tags_json = json.dumps([t.strip() for t in req.recallTags if t.strip()][:16], ensure_ascii=False)
     if req.entities is not None:
@@ -689,6 +712,18 @@ def delete_chat_memory_entry(
     session.memory_version += 1
     db.commit()
     return {"ok": True, "deletedId": entry_id}
+
+
+@router.post("/chats/{chat_id}/memory-vault/entries/sanitize")
+def sanitize_chat_memory_entries_route(
+    chat_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """一键清洗历史旧纪要中的角色卡名机械前缀、垃圾实体标签以及误入剧情的场外作者脑暴草案。"""
+    session, character = _owned_session(db, current_user, chat_id)
+    result = sanitize_legacy_memory_entries(db, current_user, session, character)
+    return {"ok": True, **result}
 
 
 @router.put("/chats/{chat_id}/memory-vault/tables")
@@ -873,6 +908,7 @@ def import_chat_memory_checkpoint(
                 source_end_seq=int(item.get("sourceEndSeq") or 0),
                 title=str(item.get("title") or f"导入纪要 #{next_idx}").strip()[:160],
                 summary=str(item.get("summary") or "").strip()[:1200],
+                entry_kind=normalize_entry_kind(item.get("entryKind") or item.get("entry_kind")),
                 recall_tags_json=json.dumps(item.get("recallTags") or [], ensure_ascii=False),
                 entities_json=json.dumps(item.get("entities") or [], ensure_ascii=False),
                 importance=max(1, min(5, int(item.get("importance") or 3))),

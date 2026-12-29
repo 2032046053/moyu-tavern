@@ -104,6 +104,8 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
   // 填表工作台子页：0=ACU 可视化表格编辑器, 1=剧情纪要表, 2=轻量自定义表
   int _dataSubTab = 0;
   int _selectedTableIdx = 0;
+  // 纪要类型筛选：all | story | writing_directive
+  String _entryKindFilter = 'all';
 
   // 剧情推进 · AI 语义世界书
   Map<String, dynamic> _agentConfig = <String, dynamic>{};
@@ -511,84 +513,132 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
     final entsCtrl = TextEditingController(
       text: ((existing?['entities'] as List?) ?? const []).join(', '),
     );
-    var importance = (existing?['importance'] as num?)?.toInt() ?? 3;
+    var entryKind = (existing?['entryKind'] ?? 'story').toString() ==
+            'writing_directive'
+        ? 'writing_directive'
+        : 'story';
+    var importance = (existing?['importance'] as num?)?.toInt() ??
+        (entryKind == 'writing_directive' ? 5 : 3);
     var locked = existing?['locked'] == true;
 
     final saved = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlg) => AlertDialog(
-          title: Text(existing == null ? '新增剧情纪要' : '编辑纪要 #${existing['entryIndex']}'),
-          content: SizedBox(
-            width: 480,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextField(
-                    controller: titleCtrl,
-                    decoration: const InputDecoration(labelText: '事件标题'),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: sumCtrl,
-                    minLines: 3,
-                    maxLines: 6,
-                    decoration: const InputDecoration(labelText: '精炼剧情纪要'),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: tagsCtrl,
-                    decoration: const InputDecoration(
-                      labelText: '隐藏召回标签（逗号分隔，注入正文时自动隐藏）',
-                      hintText: '人物:卡蜜拉, 地点:钟楼, 物品:银钥匙',
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: entsCtrl,
-                    decoration: const InputDecoration(
-                      labelText: '核心实体（用于事件图谱扩散，逗号分隔）',
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Text('重要度：$importance / 5'),
-                      Expanded(
-                        child: Slider(
-                          value: importance.toDouble(),
-                          min: 1,
-                          max: 5,
-                          divisions: 4,
-                          onChanged: (v) =>
-                              setDlg(() => importance = v.round()),
+        builder: (ctx, setDlg) {
+          final isDirective = entryKind == 'writing_directive';
+          return AlertDialog(
+            title: Text(
+              existing == null
+                  ? (isDirective ? '新增作者写作约定' : '新增剧情纪要')
+                  : '编辑条目 #${existing['entryIndex']}',
+            ),
+            content: SizedBox(
+              width: 480,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('剧情纪要'),
+                          selected: !isDirective,
+                          onSelected: (_) => setDlg(() => entryKind = 'story'),
                         ),
+                        ChoiceChip(
+                          label: const Text('作者写作约定（长期生效）'),
+                          selected: isDirective,
+                          onSelected: (_) => setDlg(() {
+                            entryKind = 'writing_directive';
+                            if (importance < 4) importance = 5;
+                          }),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      isDirective
+                          ? '写作约定独立注入正文静态规则区，持续约束文风、人设与剧情方向，不混入已发生剧情。'
+                          : '剧情纪要记录故事世界内已发生的客观事实、人物关系与伏笔线索。',
+                      style: Theme.of(ctx).textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: titleCtrl,
+                      decoration: InputDecoration(
+                        labelText: isDirective ? '约定标题' : '事件标题',
+                        hintText: isDirective ? '例如：副本动机与人设铁律' : null,
                       ),
-                    ],
-                  ),
-                  SwitchListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('锁定此纪要（自动提取与回滚不覆盖）'),
-                    value: locked,
-                    onChanged: (v) => setDlg(() => locked = v),
-                  ),
-                ],
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: sumCtrl,
+                      minLines: 3,
+                      maxLines: 6,
+                      decoration: InputDecoration(
+                        labelText: isDirective ? '具体写作规定内容' : '精炼剧情纪要',
+                        hintText: isDirective
+                            ? '例如：以后不要写无聊日常，每次副本必须有硬核动机，小糖保持冷静果断人设'
+                            : null,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: tagsCtrl,
+                      decoration: const InputDecoration(
+                        labelText: '隐藏召回标签（逗号分隔，注入正文时自动隐藏）',
+                        hintText: '人物:小糖, 地点:地下车库, 物品:车钥匙',
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: entsCtrl,
+                      decoration: const InputDecoration(
+                        labelText: '核心实体（正文真实人物/专有名词，逗号分隔）',
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Text('重要度：$importance / 5'),
+                        Expanded(
+                          child: Slider(
+                            value: importance.toDouble(),
+                            min: 1,
+                            max: 5,
+                            divisions: 4,
+                            onChanged: (v) =>
+                                setDlg(() => importance = v.round()),
+                          ),
+                        ),
+                      ],
+                    ),
+                    SwitchListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('锁定此条目（自动提取、清洗与回滚不覆盖）'),
+                      value: locked,
+                      onChanged: (v) => setDlg(() => locked = v),
+                    ),
+                  ],
+                ),
               ),
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('保存'),
-            ),
-          ],
-        ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('保存'),
+              ),
+            ],
+          );
+        },
       ),
     );
     final title = titleCtrl.text.trim();
@@ -616,6 +666,7 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
       final body = {
         'title': title,
         'summary': summary,
+        'entryKind': entryKind,
         'recallTags': tags,
         'entities': ents,
         'importance': importance,
@@ -651,6 +702,23 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
       await _loadAll();
     } catch (e) {
       _snack('删除失败：$e', error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _sanitizeLegacyEntries() async {
+    setState(() => _busy = true);
+    try {
+      final res = await _api.postJson(
+        '/api/chats/${widget.chatId}/memory-vault/entries/sanitize',
+        const <String, dynamic>{},
+      );
+      _changed = true;
+      _snack((res['message'] ?? '历史纪要清洗完成').toString());
+      await _loadAll();
+    } catch (e) {
+      _snack('清洗旧纪要失败：$e', error: true);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -2346,6 +2414,17 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
         .whereType<Map>()
         .map((e) => Map<String, dynamic>.from(e))
         .toList();
+    final storyEntries = _entries
+        .where((e) => (e['entryKind'] ?? 'story') != 'writing_directive')
+        .toList();
+    final directiveEntries = _entries
+        .where((e) => (e['entryKind'] ?? 'story') == 'writing_directive')
+        .toList();
+    final visibleEntries = _entryKindFilter == 'story'
+        ? storyEntries
+        : (_entryKindFilter == 'writing_directive'
+            ? directiveEntries
+            : _entries);
 
     return Column(
       children: [
@@ -2380,6 +2459,15 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
                   icon: const Icon(Icons.add_rounded, size: 16),
                   label: const Text('新增纪要'),
                 ),
+              if (_dataSubTab == 1 && _entries.isNotEmpty)
+                Tooltip(
+                  message: '清理旧版误拼的卡片名前缀、垃圾实体标签及误入剧情的场外作者脑暴草案（已锁定条目不受影响）',
+                  child: OutlinedButton.icon(
+                    onPressed: _busy ? null : _sanitizeLegacyEntries,
+                    icon: const Icon(Icons.cleaning_services_outlined, size: 15),
+                    label: const Text('清洗旧纪要'),
+                  ),
+                ),
               if (_dataSubTab == 2)
                 FilledButton.tonalIcon(
                   onPressed: _busy
@@ -2410,6 +2498,39 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
             ],
           ),
         ),
+        if (_dataSubTab == 1 && _entries.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  ChoiceChip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text('全部 (${_entries.length})'),
+                    selected: _entryKindFilter == 'all',
+                    onSelected: (_) => setState(() => _entryKindFilter = 'all'),
+                  ),
+                  ChoiceChip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text('剧情纪要 (${storyEntries.length})'),
+                    selected: _entryKindFilter == 'story',
+                    onSelected: (_) =>
+                        setState(() => _entryKindFilter = 'story'),
+                  ),
+                  ChoiceChip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text('写作约定 (${directiveEntries.length})'),
+                    selected: _entryKindFilter == 'writing_directive',
+                    onSelected: (_) => setState(
+                        () => _entryKindFilter = 'writing_directive'),
+                  ),
+                ],
+              ),
+            ),
+          ),
         Expanded(
           child: _dataSubTab == 0
               ? ListView(
@@ -2436,12 +2557,16 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
                   ],
                 )
               : _dataSubTab == 1
-                  ? _entries.isEmpty
+                  ? visibleEntries.isEmpty
                   ? Center(
                       child: Padding(
                         padding: const EdgeInsets.all(24),
                         child: Text(
-                          '暂无结构化纪要。点击「立即手动填表」「一键压缩旧楼层」或右上角「新增纪要」即可开始。',
+                          _entries.isEmpty
+                              ? '暂无结构化纪要。点击「立即手动填表」「一键压缩旧楼层」或右上角「新增纪要」即可开始。'
+                              : (_entryKindFilter == 'writing_directive'
+                                  ? '暂无已记录的作者写作约定。当你向作者规定后续文风/人设/剧情要求，或点击上方「新增纪要」切换为「作者写作约定」后将展示在这里。'
+                                  : '当前筛选下暂无条目。'),
                           textAlign: TextAlign.center,
                           style: TextStyle(color: tokens.secondaryText),
                         ),
@@ -2449,14 +2574,30 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
                     )
                   : ListView.builder(
                       padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
-                      itemCount: _entries.length,
+                      itemCount: visibleEntries.length,
                       itemBuilder: (ctx, idx) {
-                        final e = _entries[idx];
+                        final e = visibleEntries[idx];
                         final tags =
                             ((e['recallTags'] as List?) ?? const []).cast<dynamic>();
                         final locked = e['locked'] == true;
+                        final isDirective =
+                            (e['entryKind'] ?? 'story') == 'writing_directive';
+                        final directiveFg = tokens.isDark
+                            ? Colors.amber.shade300
+                            : Colors.amber.shade900;
+                        final badgeColor = isDirective
+                            ? Colors.amber.shade700
+                            : widget.accentColor;
                         return Card(
                           color: tokens.surfaceGlass,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            side: BorderSide(
+                              color: isDirective
+                                  ? Colors.amber.withOpacityCompat(0.45)
+                                  : tokens.glassBorder,
+                            ),
+                          ),
                           margin: const EdgeInsets.only(bottom: 10),
                           child: Padding(
                             padding: const EdgeInsets.all(12),
@@ -2469,7 +2610,7 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
                                       padding: const EdgeInsets.symmetric(
                                           horizontal: 6, vertical: 2),
                                       decoration: BoxDecoration(
-                                        color: widget.accentColor
+                                        color: badgeColor
                                             .withOpacityCompat(0.16),
                                         borderRadius: BorderRadius.circular(6),
                                       ),
@@ -2478,10 +2619,37 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
                                         style: TextStyle(
                                           fontSize: 11.5,
                                           fontWeight: FontWeight.w700,
-                                          color: widget.accentColor,
+                                          color: isDirective
+                                              ? directiveFg
+                                              : widget.accentColor,
                                         ),
                                       ),
                                     ),
+                                    if (isDirective) ...[
+                                      const SizedBox(width: 6),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 6, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: Colors.amber
+                                              .withOpacityCompat(0.18),
+                                          borderRadius:
+                                              BorderRadius.circular(6),
+                                          border: Border.all(
+                                            color: Colors.amber
+                                                .withOpacityCompat(0.45),
+                                          ),
+                                        ),
+                                        child: Text(
+                                          '写作约定 · 长期生效',
+                                          style: TextStyle(
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: directiveFg,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                     const SizedBox(width: 8),
                                     Expanded(
                                       child: Text(
