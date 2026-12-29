@@ -1335,6 +1335,8 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     }
 
     final epoch = ++_generationEpoch;
+    _cancelPendingStreamFlush();
+    _localRawBuffer = '';
     streamingPatchNotifier.value = null;
     state = state.copyWith(
       isGenerating: true,
@@ -2437,6 +2439,8 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
 
     final updatedList = [...state.messages]
       ..[idx] = msg.copyWith(activeBranchIndex: clamped);
+    _cancelPendingStreamFlush();
+    streamingPatchNotifier.value = null;
     state = state.copyWith(messages: updatedList, clearStreamError: true);
 
     if (!TavernApiClient.instance.hasToken) return;
@@ -3362,7 +3366,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
             ? 0
             : (normMode == 'follow' ? -1 : state.thinkingBudget));
     final normBudget =
-        normMode == 'disable' ? 0 : (nextBudget <= 0 ? -1 : nextBudget.clamp(256, 32768));
+        normMode == 'disable' ? 0 : (nextBudget <= 0 ? -1 : nextBudget.clamp(256, 65536));
 
     state = state.copyWith(
       thinkingMode: normMode,
@@ -4061,6 +4065,8 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     }
 
     final epoch = ++_generationEpoch;
+    _cancelPendingStreamFlush();
+    _localRawBuffer = '';
     streamingPatchNotifier.value = null;
     state = state.copyWith(
       isGenerating: true,

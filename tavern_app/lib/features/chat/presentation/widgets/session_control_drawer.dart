@@ -2134,6 +2134,7 @@ class SessionControlDrawer extends ConsumerWidget {
                             (8192, '8K'),
                             (16384, '16K'),
                             (32768, '32K'),
+                            (65536, '64K'),
                           ])
                             ChoiceChip(
                               key: Key('drawer_thinking_budget_${b.$1}'),

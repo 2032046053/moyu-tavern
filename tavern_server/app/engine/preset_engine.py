@@ -398,7 +398,7 @@ def normalize_sampling(raw: Any) -> Dict[str, Any]:
     base["frequency_penalty"] = _f("frequency_penalty", 0.0, -2.0, 2.0)
     base["presence_penalty"] = _f("presence_penalty", 0.0, -2.0, 2.0)
     if isinstance(raw, dict) and raw.get("thinkingBudget") is not None:
-        base["thinkingBudget"] = _i("thinkingBudget", 0, -1, 32768)
+        base["thinkingBudget"] = _i("thinkingBudget", 0, -1, 65536)
     raw_tm = str(raw.get("thinking_mode") or raw.get("thinkingMode") or "").strip().lower()
     if raw_tm in ("follow", "control", "disable"):
         base["thinking_mode"] = raw_tm
@@ -414,7 +414,7 @@ def normalize_sampling(raw: Any) -> Dict[str, Any]:
         raw_prefill = raw.get("assistantPrefill")
     if isinstance(raw_prefill, str) and raw_prefill.strip():
         base["assistant_prefill"] = raw_prefill[:1000]
-    base["max_tokens"] = _i("max_tokens", 2048, 128, 32768)
+    base["max_tokens"] = _i("max_tokens", 2048, 128, 65536)
     base["squash_mid_system"] = bool(raw.get("squash_mid_system", False))
     scripts = normalize_regex_scripts(raw.get("regex_scripts"))
     if scripts:

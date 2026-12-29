@@ -42,6 +42,7 @@ from ..engine.st_chat_jsonl import (
     parse_sillytavern_jsonl,
     serialize_sillytavern_jsonl,
 )
+from ..engine.plugin_engine import capture_dynamic_plugin_injections_snapshot
 from ..engine.user_regex import collect_user_regex_scripts
 from ..models.entities import (
     ArchivedMemoryBlock,
@@ -58,6 +59,7 @@ from .chat_routes import (
     _archive,
     _build_opening_branches,
     _build_turn_prompt,
+    _capture_turn_baseline_meta,
     _resolve_group_members,
     _claim_request,
     _collect_candidate_lore_entries,
@@ -1284,12 +1286,20 @@ async def trigger_group_chat_turn(
         .order_by(ChatMessageEntity.seq.asc())
     ).all()
 
+    pre_turn_story_json = str(getattr(session, "story_state_json", "{}") or "{}")
+    pre_turn_dyn_inj = capture_dynamic_plugin_injections_snapshot(db, current_user.id)
     turn = _build_turn_prompt(
         db, current_user, session, speaker_char, all_msgs, budget,
         group={
             "speaker": speaker_meta, "all_members": members_payload,
             "muted_ids": cfg["mutedCharacterIds"], "director_instruction": req.directorInstruction.strip(),
         },
+    )
+    _capture_turn_baseline_meta(
+        ai_msg,
+        pre_story_state_json=pre_turn_story_json,
+        pre_mvu_state_json=str(getattr(session, "mvu_state_json", "{}") or "{}"),
+        pre_dynamic_plugin_injections=pre_turn_dyn_inj,
     )
     _set_message_worldbook_hits(ai_msg, turn.lore_hits)
     _set_message_memory_hits(ai_msg, turn.memory_hits)

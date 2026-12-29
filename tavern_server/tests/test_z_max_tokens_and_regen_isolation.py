@@ -1,0 +1,616 @@
+import asyncio
+import json
+import uuid
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+
+from app.api.chat_routes import _prompt_input_limit
+from app.api import plugin_routes as plugin_routes_module
+from app.core.database import Base, SessionLocal, engine, run_lightweight_migrations
+from app.core.security import create_access_token, hash_password
+from app.engine.macro_and_status import clean_prompt_history
+from app.engine.preset_engine import normalize_sampling, parse_imported_preset_json
+from app.main import app
+from app.models.entities import (
+    Character,
+    ChatMessageEntity,
+    ChatSession,
+    User,
+    UserPlugin,
+)
+from app.services import llm_client as llm_client_module
+from app.services.llm_client import prepare_cache_aware_payload, stream_llm_completion
+from app.services.native_llm import native_request
+from app.services.seed_data import seed_defaults_if_empty
+from app.workers import generation_hub as gen_hub_module
+from app.workers.generation_hub import generation_hub
+
+
+def _ensure_user_and_char(
+    email: str,
+    *,
+    raw_card_json: str = "",
+) -> tuple[str, str, str]:
+    Base.metadata.create_all(bind=engine)
+    run_lightweight_migrations()
+    with SessionLocal() as db:
+        seed_defaults_if_empty(db)
+        user = db.query(User).filter(User.email == email).first()
+        if not user:
+            user = User(
+                email=email,
+                password_hash=hash_password("TestPass123!"),
+                nickname="重生成隔离测试员",
+                is_active=True,
+                custom_llm_base_url="https://mock.upstream.invalid/v1",
+                custom_llm_api_key="sk-mock-regen-test",
+                custom_llm_model="mock-regen-model",
+            )
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+        char = Character(
+            owner_id=user.id,
+            is_official=False,
+            name="泉此方",
+            title="重生成隔离测试角色",
+            tagline="验证 Max Tokens 65536 与连续重生成思考隔离",
+            system_persona="你是沉稳细腻的旅馆老板娘。",
+            opening_message="夜灯初亮，旅馆内茶香袅袅。",
+            initial_location="旅馆大堂",
+            initial_affinity=60,
+            enable_status_bar=False,
+            raw_card_json=raw_card_json,
+        )
+        db.add(char)
+        db.commit()
+        db.refresh(char)
+        token = create_access_token(user.id, token_version=int(user.token_version or 0))
+        return user.id, token, char.id
+
+
+async def _wait_task_finished(task_id: str, timeout: float = 4.0) -> None:
+    task_state = generation_hub.get_task(task_id)
+    if task_state is None:
+        return
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not task_state.finished:
+        if loop.time() > deadline:
+            raise TimeoutError(f"Task {task_id} did not finish within {timeout}s")
+        await asyncio.sleep(0.02)
+
+
+def test_max_tokens_30000_and_65536_preserved_across_preset_and_native_llm():
+    """验证导入/归一化 30000 与 65536 Max Tokens、思考预算与小窗口预算保护不再被截断到 16384/32768。"""
+    st_preset = json.dumps(
+        {
+            "preset_name": "Izumi_0923",
+            "openai_max_tokens": 30000,
+            "temperature": 1.0,
+            "top_p": 1.0,
+            "thinkingBudget": 32768,
+            "prompts": [
+                {
+                    "identifier": "main",
+                    "name": "主系统指令",
+                    "role": "system",
+                    "content": "你是剧情推演大师。",
+                    "enabled": True,
+                },
+                {
+                    "identifier": "chatHistory",
+                    "name": "Chat History",
+                    "marker": True,
+                    "enabled": True,
+                },
+            ],
+            "prompt_order": [
+                {
+                    "character_id": 100001,
+                    "order": [
+                        {"identifier": "main", "enabled": True},
+                        {"identifier": "chatHistory", "enabled": True},
+                    ],
+                }
+            ],
+        },
+        ensure_ascii=False,
+    )
+    name, _desc, sampling, _prompts = parse_imported_preset_json(st_preset)
+    assert name == "Izumi_0923"
+    assert sampling["max_tokens"] == 30000
+    assert sampling["thinkingBudget"] == 32768
+
+    hi = normalize_sampling({"max_tokens": 65536, "thinkingBudget": 65536})
+    assert hi["max_tokens"] == 65536
+    assert hi["thinkingBudget"] == 65536
+
+    # 小窗口模型（32K）搭配 30000/65536 max_tokens 不得把输入预算压到 0 触发 422
+    small_budget = {"contextLimitTokens": 32768, "modelContextLimit": 32768}
+    assert _prompt_input_limit(small_budget, {"sampling": {"max_tokens": 30000}}) >= 16384
+    assert _prompt_input_limit(small_budget, {"sampling": {"max_tokens": 65536}}) >= 16384
+
+    # 大窗口模型（128K）仍保持精确差值 128000 - 30000 = 98000
+    large_budget = {"contextLimitTokens": 128000, "modelContextLimit": 128000}
+    assert _prompt_input_limit(large_budget, {"sampling": {"max_tokens": 30000}}) == 98000
+
+    # 原生 Claude / Gemini 放宽到 65536 且支持重生成 no-cache 头
+    claude_req = native_request(
+        "https://api.anthropic.com/v1/messages",
+        "claude-sonnet-4-5",
+        "sk-ant-test",
+        [{"role": "user", "content": "你好"}],
+        {"max_tokens": 30000, "thinking_mode": "control", "thinkingBudget": 40000, "_is_regenerate": True},
+        0.9,
+    )
+    assert claude_req is not None
+    _, _, c_headers, c_body = claude_req
+    assert c_body["max_tokens"] == 41024
+    assert c_headers.get("Cache-Control") == "no-cache"
+
+    gemini_req = native_request(
+        "https://generativelanguage.googleapis.com",
+        "gemini-2.5-pro",
+        "AIza-test",
+        [{"role": "user", "content": "你好"}],
+        {"max_tokens": 30000, "_is_regenerate": True},
+        1.0,
+    )
+    assert gemini_req is not None
+    _, _, g_headers, g_body = gemini_req
+    assert g_body["generationConfig"]["maxOutputTokens"] == 30000
+    assert g_headers.get("Cache-Control") == "no-cache"
+
+
+@pytest.mark.asyncio
+async def test_preset_api_and_sandbox_generate_raw_accept_30000_max_tokens(monkeypatch):
+    """验证预设保存接口、费用预估接口与插件沙盒 generate-raw 均放行 30000 Max Tokens（不再被 16384 截断）。"""
+    uid, token, char_id = _ensure_user_and_char(f"maxtok_{uuid.uuid4().hex[:8]}@moyu.test")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    captured_sampling: list[dict] = []
+
+    async def _fake_sandbox_stream(**kwargs):
+        captured_sampling.append(dict(kwargs.get("sampling") or {}))
+        yield "沙盒高令牌回复正常"
+
+    monkeypatch.setattr(plugin_routes_module, "stream_llm_completion", _fake_sandbox_stream)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. 导入 30000 max_tokens 预设并校验接口返回与二次更新保留 65536
+        imp = await client.post(
+            "/api/presets/import",
+            headers=headers,
+            json={
+                "filename": "Izumi_0923.json",
+                "rawJson": json.dumps(
+                    {
+                        "name": "Izumi_0923",
+                        "openai_max_tokens": 30000,
+                        "prompts": [
+                            {"identifier": "main", "role": "system", "content": "主指令", "enabled": True},
+                            {"identifier": "chatHistory", "marker": True, "enabled": True},
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+            },
+        )
+        assert imp.status_code == 200
+        preset_id = imp.json()["preset"]["id"]
+        assert imp.json()["preset"]["sampling"]["max_tokens"] == 30000
+
+        upd = await client.patch(
+            f"/api/presets/{preset_id}",
+            headers=headers,
+            json={
+                "sampling": {
+                    **imp.json()["preset"]["sampling"],
+                    "max_tokens": 65536,
+                }
+            },
+        )
+        assert upd.status_code == 200
+        assert upd.json()["preset"]["sampling"]["max_tokens"] == 65536
+
+        # 2. 会话预估接口接受 maxOutputTokens=65536
+        init_res = await client.get(f"/api/chats/by-character/{char_id}", headers=headers)
+        assert init_res.status_code == 200
+        chat_id = init_res.json()["chat"]["id"]
+
+        est = await client.post(
+            f"/api/chats/{chat_id}/estimate",
+            headers=headers,
+            json={"draftText": "你好", "maxOutputTokens": 65536},
+        )
+        assert est.status_code == 200
+        assert est.json()["estimatedMaxOutputTokens"] == 65536
+
+        # 3. 插件沙盒 generate-raw 透传 maxTokens=30000（修复前会被截到 16384）
+        with SessionLocal() as db:
+            plugin = UserPlugin(
+                user_id=uid,
+                name="测试沙盒插件",
+                slug=f"test-sb-{uuid.uuid4().hex[:6]}",
+                version="1.0.0",
+                source_type="manual",
+                is_enabled=True,
+                hooks_json="{}",
+                settings_json="{}",
+                manifest_json="{}",
+            )
+            db.add(plugin)
+            db.commit()
+            db.refresh(plugin)
+            pid = plugin.id
+
+        stoken = plugin_routes_module.create_plugin_sandbox_token(uid, pid)
+        raw_res = await client.post(
+            f"/api/plugins/sandbox/{pid}/generate-raw",
+            params={"stoken": stoken},
+            json={"prompt": "请推演剧情", "maxTokens": 30000},
+        )
+        assert raw_res.status_code == 200
+        assert captured_sampling and captured_sampling[-1]["max_tokens"] == 30000
+
+
+@pytest.mark.asyncio
+async def test_continuous_regenerate_isolates_story_state_mvu_dynamic_plugin_and_session_cache(
+    monkeypatch,
+):
+    """验证连续重新生成 3 次时：
+    1) 不沿用上一次/前几次分支写入的 story_state 与 mvu_state；
+    2) 不沿用插件（如 NDE）在旧分支完成后异步覆盖的动态 st_prompt_* 思考规划；
+    3) 自动派生独立 X-Session-Id、移除固定 seed 并标记 _is_regenerate；
+    4) 切换分支时自动同步该分支对应的会话状态快照；
+    5) 满意后发下一轮新消息时正常采用最新插件动态规划。
+    """
+    mvu_card = json.dumps(
+        {
+            "spec": "chara_card_v2",
+            "data": {
+                "name": "泉此方",
+                "extensions": {
+                    "world": "mvu_test",
+                },
+                "character_book": {
+                    "entries": [
+                        {
+                            "id": 1,
+                            "comment": "[InitVar] 初始变量",
+                            "content": '{"心情":"平静","线索":"空白"}',
+                            "constant": True,
+                            "enabled": True,
+                        }
+                    ]
+                },
+            },
+        },
+        ensure_ascii=False,
+    )
+    uid, token, char_id = _ensure_user_and_char(
+        f"regen_iso_{uuid.uuid4().hex[:8]}@moyu.test",
+        raw_card_json=mvu_card,
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # 创建一个带有动态导演规划（st_prompt_*）+ 静态规则 + fixed sessionId + seed 的测试插件
+    with SessionLocal() as db:
+        plugin = UserPlugin(
+            user_id=uid,
+            name="NDE 导演测试插件",
+            slug=f"nde-test-{uuid.uuid4().hex[:6]}",
+            version="1.0.0",
+            source_type="manual",
+            is_enabled=True,
+            manifest_json="{}",
+            settings_json="{}",
+            hooks_json=json.dumps(
+                {
+                    "promptInjections": [
+                        {
+                            "id": "manual_static_rule",
+                            "name": "静态文风约束",
+                            "position": "system_suffix",
+                            "role": "system",
+                            "depth": 0,
+                            "content": "【静态约束：保持古雅叙事】",
+                            "enabled": True,
+                        },
+                        {
+                            "id": "st_prompt_nde_director",
+                            "name": "NDE 动态导演规划",
+                            "position": "depth",
+                            "role": "system",
+                            "depth": 0,
+                            "content": "【第1轮基线导演规划：平静夜谈】",
+                            "enabled": True,
+                        },
+                    ],
+                    "requestOverrides": {
+                        "sessionIdMode": "fixed",
+                        "extraBody": {"seed": 2026},
+                    },
+                },
+                ensure_ascii=False,
+            ),
+        )
+        db.add(plugin)
+        db.commit()
+        db.refresh(plugin)
+        plugin_id = plugin.id
+
+    def _update_plugin_dynamic_thought(new_plan: str) -> None:
+        with SessionLocal() as db:
+            plg = db.get(UserPlugin, plugin_id)
+            assert plg is not None
+            hooks = json.loads(plg.hooks_json or "{}")
+            for item in hooks.get("promptInjections") or []:
+                if item.get("id") == "st_prompt_nde_director":
+                    item["content"] = new_plan
+            plg.hooks_json = json.dumps(hooks, ensure_ascii=False)
+            db.commit()
+
+    recorded_calls: list[dict] = []
+
+    async def _fake_stream_llm(**kwargs):
+        usage_out = kwargs.get("usage_out")
+        if isinstance(usage_out, dict):
+            usage_out["is_demo"] = True
+        msgs = list(kwargs.get("messages") or [])
+        samp = dict(kwargs.get("sampling") or {})
+        call_no = len(recorded_calls) + 1
+        recorded_calls.append({"messages": msgs, "sampling": samp})
+
+        if call_no == 1:
+            # Branch 0：写入 B0 专属剧情状态与 MVU 状态
+            yield (
+                "<think>Branch0内部思考：决定去密室</think>"
+                "她轻声带你走进了密室。\n"
+                '<story_state>{"location":"B0秘密地下室","timeOfDay":"子时","relationshipStage":"B0密室线"}</story_state>\n'
+                '<UpdateVariable><Analysis>B0思考结论：情绪转紧张</Analysis>'
+                '_.set("心情", "紧张_B0"); _.set("线索", "铜钥匙_B0");</UpdateVariable>'
+            )
+        elif call_no == 2:
+            # Branch 1：写入 B1 专属剧情状态与 MVU 状态
+            yield (
+                "<think>Branch1内部思考：决定去屋顶看星</think>"
+                "她微笑着拉你登上屋顶看星。\n"
+                '<story_state>{"location":"B1星空屋顶","timeOfDay":"丑时","relationshipStage":"B1星空线"}</story_state>\n'
+                '<UpdateVariable><Analysis>B1思考结论：情绪转欣喜</Analysis>'
+                '_.set("心情", "欣喜_B1"); _.set("线索", "星图_B1");</UpdateVariable>'
+            )
+        elif call_no == 3:
+            # Branch 2：纯文本无状态变更，验证会话状态回落至本轮基线而不残留 B0/B1
+            yield "<think>Branch2内部思考：留在吧台泡茶</think>她留在吧台为你沏了一壶热茶。"
+        else:
+            yield "第二轮正式回复：承接新导演规划。"
+
+    monkeypatch.setattr(gen_hub_module, "stream_llm_completion", _fake_stream_llm)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        init_res = await client.get(f"/api/chats/by-character/{char_id}", headers=headers)
+        assert init_res.status_code == 200
+        chat_id = init_res.json()["chat"]["id"]
+
+        # 开启初始 story_state，确保会话存在明确基线
+        with SessionLocal() as db:
+            sess = db.get(ChatSession, chat_id)
+            assert sess is not None
+            sess.story_state_json = json.dumps(
+                {
+                    "enabled": True,
+                    "autoExtract": True,
+                    "version": 1,
+                    "variables": {
+                        "location": "旅馆大堂基线",
+                        "timeOfDay": "初夜",
+                        "relationshipStage": "基线篇章",
+                    },
+                },
+                ensure_ascii=False,
+            )
+            db.commit()
+
+        # 1. 发送第 1 轮消息 -> 生成 Branch 0
+        r0 = await client.post(
+            f"/api/chats/{chat_id}/messages",
+            headers=headers,
+            json={"content": "今晚去哪儿聊聊？"},
+        )
+        assert r0.status_code == 200
+        msg_id = r0.json()["assistantMessage"]["id"]
+        await _wait_task_finished(r0.json()["taskId"])
+
+        # 确认 Branch 0 落库后已更新 story_state 与 mvu_state
+        with SessionLocal() as db:
+            sess = db.get(ChatSession, chat_id)
+            assert "B0秘密地下室" in (sess.story_state_json or "")
+            assert "紧张_B0" in (sess.mvu_state_json or "")
+
+        # 模拟 NDE 故事生态监听到 Branch 0 完成后，异步把导演思考改写为基于 B0 的下一轮规划
+        _update_plugin_dynamic_thought("【被B0污染的导演思考：下一幕在B0密室继续搜查】")
+
+        # 2. 第一次重生成 -> Branch 1
+        r1 = await client.post(f"/api/chats/{chat_id}/regenerate", headers=headers)
+        assert r1.status_code == 200
+        await _wait_task_finished(r1.json()["taskId"])
+
+        # 模拟 NDE 再次响应 Branch 1 异步覆写导演规划
+        _update_plugin_dynamic_thought("【被B1污染的导演思考：下一幕在B1屋顶表白】")
+
+        # 3. 第二次连续重生成 -> Branch 2
+        r2 = await client.post(f"/api/chats/{chat_id}/regenerate", headers=headers)
+        assert r2.status_code == 200
+        await _wait_task_finished(r2.json()["taskId"])
+
+        # 校验第 1、2、3 次调用的 prompt 与采样参数隔离
+        assert len(recorded_calls) == 3
+        prompt_b0 = "\n".join(m["content"] for m in recorded_calls[0]["messages"])
+        prompt_b1 = "\n".join(m["content"] for m in recorded_calls[1]["messages"])
+        prompt_b2 = "\n".join(m["content"] for m in recorded_calls[2]["messages"])
+
+        # B0 首次发送应收到基线状态、基线规划、固定 session_id 与 seed=2026
+        assert "旅馆大堂基线" in prompt_b0
+        assert "【第1轮基线导演规划：平静夜谈】" in prompt_b0
+        assert "【静态约束：保持古雅叙事】" in prompt_b0
+        assert recorded_calls[0]["sampling"].get("extra_body", {}).get("seed") == 2026
+        sid0 = recorded_calls[0]["sampling"].get("session_id")
+        assert sid0 and sid0.startswith("moyu_")
+
+        # B1 重生成绝不能包含 B0 的密室状态、B0 的 MVU 分析或 B0 污染的导演思考！
+        for forbidden in ("B0秘密地下室", "B0密室线", "紧张_B0", "铜钥匙_B0", "B0思考结论", "被B0污染的导演思考"):
+            assert forbidden not in prompt_b1, f"Branch 1 prompt leaked {forbidden}"
+        assert "旅馆大堂基线" in prompt_b1
+        assert "【第1轮基线导演规划：平静夜谈】" in prompt_b1
+        assert "【静态约束：保持古雅叙事】" in prompt_b1
+
+        # B2 连续重生成绝不能包含 B0 或 B1 的任何状态、MVU 或污染导演思考！
+        for forbidden in (
+            "B0秘密地下室",
+            "B1星空屋顶",
+            "B1星空线",
+            "紧张_B0",
+            "欣喜_B1",
+            "星图_B1",
+            "B1思考结论",
+            "被B0污染的导演思考",
+            "被B1污染的导演思考",
+        ):
+            assert forbidden not in prompt_b2, f"Branch 2 prompt leaked {forbidden}"
+        assert "旅馆大堂基线" in prompt_b2
+        assert "【第1轮基线导演规划：平静夜谈】" in prompt_b2
+
+        # 重生成必须打破固定 session_id 粘性并去掉固定 seed，且 prepare_cache_aware_payload 附带 no-cache
+        sid1 = recorded_calls[1]["sampling"].get("session_id")
+        sid2 = recorded_calls[2]["sampling"].get("session_id")
+        assert sid1 != sid0 and sid2 != sid0 and sid1 != sid2
+        assert "seed" not in (recorded_calls[1]["sampling"].get("extra_body") or {})
+        assert "seed" not in (recorded_calls[2]["sampling"].get("extra_body") or {})
+        assert recorded_calls[1]["sampling"].get("_is_regenerate") is True
+
+        p_regen, h_regen = prepare_cache_aware_payload(
+            messages=recorded_calls[1]["messages"],
+            model="gpt-4o",
+            base_url="https://api.openai.com/v1",
+            temperature=0.9,
+            sampling=recorded_calls[1]["sampling"],
+        )
+        assert "seed" not in p_regen
+        assert h_regen.get("Cache-Control") == "no-cache"
+        assert h_regen.get("X-Session-Id") == sid1
+
+        # Branch 2 没有输出状态变更，会话应停留在干净基线（而非残留 B1 状态）
+        with SessionLocal() as db:
+            sess = db.get(ChatSession, chat_id)
+            assert "B1星空屋顶" not in (sess.story_state_json or "")
+            assert "旅馆大堂基线" in (sess.story_state_json or "")
+
+        # 4. 切换分支回到 Branch 1（index=1）时，会话状态同步切到 B1 快照
+        sw = await client.patch(
+            f"/api/messages/{msg_id}",
+            headers=headers,
+            json={"activeBranchIndex": 1},
+        )
+        assert sw.status_code == 200
+        with SessionLocal() as db:
+            sess = db.get(ChatSession, chat_id)
+            assert "B1星空屋顶" in (sess.story_state_json or "")
+            assert "欣喜_B1" in (sess.mvu_state_json or "")
+
+        # 5. 玩家满意 Branch 1 后发送下一轮新消息 -> 正常采用 NDE 最新动态规划
+        r_next = await client.post(
+            f"/api/chats/{chat_id}/messages",
+            headers=headers,
+            json={"content": "屋顶的星星真亮啊。"},
+        )
+        assert r_next.status_code == 200
+        await _wait_task_finished(r_next.json()["taskId"])
+        prompt_turn2 = "\n".join(m["content"] for m in recorded_calls[3]["messages"])
+        assert "【被B1污染的导演思考：下一幕在B1屋顶表白】" in prompt_turn2
+        assert "B1星空屋顶" in prompt_turn2
+
+
+def test_clean_prompt_history_strips_extended_and_unclosed_thinking_blocks():
+    """验证历史清洗彻底剔除扩展思考标签与因截断未闭合的 <think>/<thinking> 残块。"""
+    history = [
+        {"role": "user", "content": "继续讲故事"},
+        {
+            "role": "assistant",
+            "content": (
+                "<thoughts>旧英文思考</thoughts>\n"
+                "<思考过程>旧中文思考</思考过程>\n"
+                "她轻轻推开了木门。\n"
+                "<thinking>这是一段因 16384 截断而未闭合的旧思考尾巴，绝对不能泄露进下一轮"
+            ),
+        },
+        {
+            "role": "assistant",
+            "content": "<think>只生成了半截思考就被中断，没有正文",
+        },
+        {"role": "user", "content": "门后有什么？"},
+    ]
+    cleaned = clean_prompt_history(history, keep_recent=4)
+    assert len(cleaned) == 3  # 纯未闭合思考的消息会被彻底过滤掉
+    assistant_text = cleaned[1]["content"]
+    assert "她轻轻推开了木门。" in assistant_text
+    for leaked in ("旧英文思考", "旧中文思考", "未闭合的旧思考尾巴", "只生成了半截思考"):
+        assert leaked not in assistant_text
+
+
+@pytest.mark.asyncio
+async def test_stream_llm_completion_merges_reasoning_content_into_single_think_block(
+    monkeypatch,
+):
+    """验证上游逐片推送 reasoning_content 时合并为单对完整 <think>...</think>，不再每片碎裂包裹。"""
+
+    class _FakeStreamResp:
+        status_code = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        def raise_for_status(self):
+            return None
+
+        async def aiter_lines(self):
+            lines = [
+                'data: {"choices":[{"delta":{"reasoning_content":"第一"}}]}',
+                'data: {"choices":[{"delta":{"reasoning_content":"步思考"}}]}',
+                'data: {"choices":[{"delta":{"content":"正式"}}]}',
+                'data: {"choices":[{"delta":{"content":"回复"}}]}',
+                "data: [DONE]",
+            ]
+            for line in lines:
+                yield line
+
+    class _FakeClient:
+        def stream(self, *args, **kwargs):
+            return _FakeStreamResp()
+
+    monkeypatch.setattr(llm_client_module, "get_shared_http_client", lambda: _FakeClient())
+    monkeypatch.setattr(
+        llm_client_module,
+        "resolve_llm_credentials",
+        lambda user=None: ("https://mock.openai.invalid/v1", "sk-test", "deepseek-reasoner"),
+    )
+
+    chunks = [
+        part
+        async for part in stream_llm_completion(
+            [{"role": "user", "content": "测试"}],
+            temperature=0.7,
+        )
+    ]
+    joined = "".join(chunks)
+    assert joined == "<think>第一步思考</think>正式回复"
+    assert joined.count("<think>") == 1
+    assert joined.count("</think>") == 1

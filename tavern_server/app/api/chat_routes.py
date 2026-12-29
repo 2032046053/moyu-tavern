@@ -43,6 +43,7 @@ from ..engine.ny_bagu_engine import (
 )
 from ..engine.plugin_engine import (
     apply_user_plugins_to_turn,
+    capture_dynamic_plugin_injections_snapshot,
     collect_user_plugin_postprocessors,
 )
 from ..engine.preset_engine import get_default_preset_dict, normalize_prompts, normalize_sampling
@@ -156,7 +157,7 @@ class UpdateChatSettingsRequest(BaseModel):
     enableAffinity: Optional[bool] = None
     thinkingMode: Optional[str] = None  # follow | control | disable
     reasoningEffort: Optional[str] = None  # '' | none | minimal | low | medium | high | xhigh
-    thinkingBudget: Optional[int] = None  # -1 = 自动随档位, 0 = 关闭, 1..32768 = 显式预算
+    thinkingBudget: Optional[int] = None  # -1 = 自动随档位, 0 = 关闭, 1..65536 = 显式预算
     disabledLorebookIds: Optional[List[str]] = None
     boundWorldbooks: Optional[List[SessionWorldbookBindingInput]] = None
 
@@ -286,7 +287,15 @@ def _digest(history):
 
 def _prompt_input_limit(budget, preset):
     output = int((preset.get("sampling") or {}).get("max_tokens") or 2048)
-    return max(0, min(budget["contextLimitTokens"], budget["modelContextLimit"]) - output)
+    window = min(budget["contextLimitTokens"], budget["modelContextLimit"])
+    # 防止高 max_tokens（如 30000 / 65536）在较小上下文窗口模型下把输入空间扣至 0 触发误报 422：
+    # 至少保留一半窗口给输入上下文；大窗口模型仍按精确差值计算。
+    reserved_output = (
+        min(output, max(0, window // 2))
+        if window >= 4096
+        else min(output, max(0, window - 512))
+    )
+    return max(0, window - reserved_output)
 
 
 def _bounded_messages(budget, preset, **kwargs):
@@ -491,7 +500,7 @@ def _normalize_thinking_fields(
         tb = int(thinking_budget) if thinking_budget is not None else -1
     except (TypeError, ValueError):
         tb = -1
-    tb = max(-1, min(32768, tb))
+    tb = max(-1, min(65536, tb))
     if tm == "disable":
         eff = "none"
         tb = 0
@@ -651,6 +660,9 @@ def _build_turn_prompt(
     group=None,
     director_whisper: str = "",
     banned_phrases: Optional[List[str]] = None,
+    is_regenerate: bool = False,
+    regen_branch_index: int = 0,
+    dynamic_plugin_injections_override: Optional[Dict[str, List[Dict[str, Any]]]] = None,
 ) -> _TurnPrompt:
     history = []
     for row in rows:
@@ -743,6 +755,9 @@ def _build_turn_prompt(
         char_name=character.name,
         user_name=player,
         chat_id=session.id,
+        is_regenerate=is_regenerate,
+        regen_branch_index=regen_branch_index,
+        dynamic_plugin_injections_override=dynamic_plugin_injections_override,
     )
     # 用户独立正则工坊：仅对提示词层规则执行（自动跳过展示层 markdownOnly 与 messages[0] 静态前缀，100% 保护 KV-Cache）
     user_prompt_rx = collect_user_regex_scripts(
@@ -850,6 +865,107 @@ def _set_message_memory_hits(msg: ChatMessageEntity, hits: List[Dict[str, Any]])
         cur = {}
     cur["memoryHits"] = hits[:20]
     msg.meta_json = json.dumps(cur, ensure_ascii=False)
+
+
+def _capture_turn_baseline_meta(
+    msg: ChatMessageEntity,
+    *,
+    pre_story_state_json: str,
+    pre_mvu_state_json: str,
+    pre_dynamic_plugin_injections: Dict[str, List[Dict[str, Any]]],
+) -> None:
+    """在首轮生成前将本轮开始前的会话状态与插件运行时动态注入冻结至 ai_msg.meta_json，
+    确保后续对该楼层连续重新生成时可精准回滚，绝不沿用前一次或前几次被放弃分支的思考与状态污染。
+    """
+    try:
+        cur = json.loads(getattr(msg, "meta_json", "") or "{}")
+        if not isinstance(cur, dict):
+            cur = {}
+    except Exception:
+        cur = {}
+    cur["preTurnStoryStateJson"] = str(pre_story_state_json or "{}")
+    cur["preTurnMvuStateJson"] = str(pre_mvu_state_json or "{}")
+    cur["preTurnDynamicPluginInjections"] = pre_dynamic_plugin_injections
+    msg.meta_json = json.dumps(cur, ensure_ascii=False)
+
+
+def _restore_turn_baseline_for_regenerate(
+    db: Session,
+    current_user: User,
+    session: ChatSession,
+    target_msg: ChatMessageEntity,
+) -> Dict[str, List[Dict[str, Any]]]:
+    """重新生成指定回复前，将会话状态（story_state / mvu_state）与插件运行时动态注入恢复至本轮生成前的基线快照。"""
+    try:
+        meta_obj = json.loads(getattr(target_msg, "meta_json", "") or "{}")
+        if not isinstance(meta_obj, dict):
+            meta_obj = {}
+    except Exception:
+        meta_obj = {}
+    dirty = False
+
+    if isinstance(meta_obj.get("preTurnStoryStateJson"), str):
+        session.story_state_json = meta_obj["preTurnStoryStateJson"]
+    else:
+        meta_obj["preTurnStoryStateJson"] = str(getattr(session, "story_state_json", "{}") or "{}")
+        dirty = True
+
+    if isinstance(meta_obj.get("preTurnMvuStateJson"), str):
+        session.mvu_state_json = meta_obj["preTurnMvuStateJson"]
+    else:
+        meta_obj["preTurnMvuStateJson"] = str(getattr(session, "mvu_state_json", "{}") or "{}")
+        dirty = True
+
+    raw_dyn = meta_obj.get("preTurnDynamicPluginInjections")
+    if isinstance(raw_dyn, dict):
+        dyn_snapshot = raw_dyn
+    else:
+        dyn_snapshot = capture_dynamic_plugin_injections_snapshot(db, current_user.id)
+        meta_obj["preTurnDynamicPluginInjections"] = dyn_snapshot
+        dirty = True
+
+    if dirty:
+        target_msg.meta_json = json.dumps(meta_obj, ensure_ascii=False)
+    return dyn_snapshot
+
+
+def _sync_session_state_for_branch_switch(
+    db: Session,
+    session: ChatSession,
+    msg: ChatMessageEntity,
+    active_idx: int,
+) -> None:
+    """当用户切换最新一楼 AI 消息的分支时，同步恢复对应分支的 story_state / mvu_state 快照，保持上下文与选中分支完全一致。"""
+    if msg.role != "assistant":
+        return
+    has_newer = db.scalar(
+        select(ChatMessageEntity.id)
+        .where(
+            ChatMessageEntity.chat_id == session.id,
+            ChatMessageEntity.seq > msg.seq,
+        )
+        .limit(1)
+    )
+    if has_newer is not None:
+        return
+    try:
+        meta_obj = json.loads(getattr(msg, "meta_json", "") or "{}")
+        if not isinstance(meta_obj, dict):
+            return
+    except Exception:
+        return
+    branch_snaps = meta_obj.get("branchStateSnapshots")
+    snap = branch_snaps.get(str(active_idx)) if isinstance(branch_snaps, dict) else None
+    if isinstance(snap, dict):
+        if isinstance(snap.get("storyStateJson"), str):
+            session.story_state_json = snap["storyStateJson"]
+        if isinstance(snap.get("mvuStateJson"), str):
+            session.mvu_state_json = snap["mvuStateJson"]
+        return
+    if isinstance(meta_obj.get("preTurnStoryStateJson"), str):
+        session.story_state_json = meta_obj["preTurnStoryStateJson"]
+    if isinstance(meta_obj.get("preTurnMvuStateJson"), str):
+        session.mvu_state_json = meta_obj["preTurnMvuStateJson"]
 
 
 def _latest_affinity(messages: List[ChatMessageEntity], default_val: int) -> int:
@@ -1771,6 +1887,8 @@ def _send_chat_message_sync(
         .order_by(ChatMessageEntity.seq.asc())
     ).all()
 
+    pre_turn_story_json = str(getattr(session, "story_state_json", "{}") or "{}")
+    pre_turn_dyn_inj = capture_dynamic_plugin_injections_snapshot(db, current_user.id)
     turn = _build_turn_prompt(
         db,
         current_user,
@@ -1780,6 +1898,12 @@ def _send_chat_message_sync(
         budget,
         director_whisper=req.directorWhisper,
         banned_phrases=req.bannedPhrases,
+    )
+    _capture_turn_baseline_meta(
+        ai_msg,
+        pre_story_state_json=pre_turn_story_json,
+        pre_mvu_state_json=str(getattr(session, "mvu_state_json", "{}") or "{}"),
+        pre_dynamic_plugin_injections=pre_turn_dyn_inj,
     )
     _set_message_worldbook_hits(ai_msg, turn.lore_hits)
     _set_message_memory_hits(ai_msg, turn.memory_hits)
@@ -1856,6 +1980,10 @@ def _regenerate_last_reply_sync(
     if replay is not None:
         return replay, None
 
+    # 必须先中止当前会话可能仍在跑的旧生成任务并清掉旧 payload，再读取消息列表构建重生成上下文，防止并发竞态污染
+    generation_hub.abort_tasks_for_chat(chat_id)
+    generation_hub.forget_payload(chat_id)
+
     all_msgs = db.scalars(
         select(ChatMessageEntity)
         .where(ChatMessageEntity.chat_id == chat_id)
@@ -1869,10 +1997,26 @@ def _regenerate_last_reply_sync(
     new_branches = ser_target["branches"] + [""]
     new_branch_idx = len(new_branches) - 1
 
+    # 回滚上一分支写入的 story_state / mvu_state 与插件运行时动态注入，保证每次重生成都基于本轮开始前的纯净基线
+    pre_turn_dyn_inj = _restore_turn_baseline_for_regenerate(
+        db, current_user, session, target_msg
+    )
+
     prior_msgs = all_msgs[:-1]
     budget = _resolve_context_budget(db, current_user, session)
     character, group = _reply_speaker(db, current_user, session, character, target_msg)
-    turn = _build_turn_prompt(db, current_user, session, character, prior_msgs, budget, group=group)
+    turn = _build_turn_prompt(
+        db,
+        current_user,
+        session,
+        character,
+        prior_msgs,
+        budget,
+        group=group,
+        is_regenerate=True,
+        regen_branch_index=new_branch_idx,
+        dynamic_plugin_injections_override=pre_turn_dyn_inj,
+    )
     official_model = budget["officialModel"]
     if official_model is not None:
         recover_expired(db, current_user.id)
@@ -2064,6 +2208,8 @@ def _prepare_local_chat_message_sync(
         local_model=req.localModel,
         local_context_limit=req.localContextLimit,
     )
+    pre_turn_story_json = str(getattr(session, "story_state_json", "{}") or "{}")
+    pre_turn_dyn_inj = capture_dynamic_plugin_injections_snapshot(db, current_user.id)
     turn = _build_turn_prompt(
         db,
         current_user,
@@ -2073,6 +2219,12 @@ def _prepare_local_chat_message_sync(
         budget,
         director_whisper=req.directorWhisper,
         banned_phrases=req.bannedPhrases,
+    )
+    _capture_turn_baseline_meta(
+        ai_msg,
+        pre_story_state_json=pre_turn_story_json,
+        pre_mvu_state_json=str(getattr(session, "mvu_state_json", "{}") or "{}"),
+        pre_dynamic_plugin_injections=pre_turn_dyn_inj,
     )
     _set_message_worldbook_hits(ai_msg, turn.lore_hits)
     _set_message_memory_hits(ai_msg, turn.memory_hits)
@@ -2126,6 +2278,7 @@ def _prepare_local_regenerate_sync(
         return replay
 
     generation_hub.abort_tasks_for_chat(chat_id)
+    generation_hub.forget_payload(chat_id)
 
     all_msgs = db.scalars(
         select(ChatMessageEntity)
@@ -2140,6 +2293,10 @@ def _prepare_local_regenerate_sync(
     new_branches = ser_target["branches"] + [""]
     new_branch_idx = len(new_branches) - 1
 
+    pre_turn_dyn_inj = _restore_turn_baseline_for_regenerate(
+        db, current_user, session, target_msg
+    )
+
     prior_msgs = all_msgs[:-1]
     budget = _resolve_local_subscription_budget(
         session,
@@ -2147,7 +2304,18 @@ def _prepare_local_regenerate_sync(
         local_context_limit=req.localContextLimit,
     )
     character, group = _reply_speaker(db, current_user, session, character, target_msg)
-    turn = _build_turn_prompt(db, current_user, session, character, prior_msgs, budget, group=group)
+    turn = _build_turn_prompt(
+        db,
+        current_user,
+        session,
+        character,
+        prior_msgs,
+        budget,
+        group=group,
+        is_regenerate=True,
+        regen_branch_index=new_branch_idx,
+        dynamic_plugin_injections_override=pre_turn_dyn_inj,
+    )
     local_messages = _append_prefill_to_local_messages(turn.messages, turn.sampling)
     used_tokens = estimate_messages_tokens(local_messages)
     eff_temp = _resolve_turn_temperature(turn.sampling, session.temperature)
@@ -2249,13 +2417,31 @@ def commit_local_chat_reply(
         )
 
         try:
+            existing_meta = json.loads(getattr(msg, "meta_json", "") or "{}")
+            if not isinstance(existing_meta, dict):
+                existing_meta = {}
+        except Exception:
+            existing_meta = {}
+        pre_story_raw = (
+            existing_meta["preTurnStoryStateJson"]
+            if isinstance(existing_meta.get("preTurnStoryStateJson"), str)
+            else None
+        )
+        pre_mvu_raw = (
+            existing_meta["preTurnMvuStateJson"]
+            if isinstance(existing_meta.get("preTurnMvuStateJson"), str)
+            else None
+        )
+
+        try:
             emb_list = json.loads(getattr(character, "embedded_lorebook_json", "[]") or "[]")
             if not isinstance(emb_list, list):
                 emb_list = []
         except Exception:
             emb_list = []
         card_mvu_init = extract_mvu_init_var(character.raw_card_json or "", embedded_entries=emb_list)
-        cur_mvu = normalize_mvu_state(getattr(session, "mvu_state_json", "{}"), init_data=card_mvu_init)
+        base_mvu_raw = pre_mvu_raw if pre_mvu_raw is not None else (getattr(session, "mvu_state_json", "{}") or "{}")
+        cur_mvu = normalize_mvu_state(base_mvu_raw, init_data=card_mvu_init)
 
         stripped_raw, state_patch = extract_story_state_tag(raw_content)
         stripped_raw, inline_image_prompt = extract_inline_image_prompt(stripped_raw)
@@ -2270,13 +2456,14 @@ def commit_local_chat_reply(
         )
         if not character.enable_status_bar:
             parsed_status = None
+        branch_seed_key = f"{message_id}:b{max(0, int(req.branchIndex))}"
         if regex_scripts:
             cleaned = apply_regex_scripts(
                 clean_prose,
                 regex_scripts,
                 char_name=character.name,
                 user_name=player_name,
-                seed_key=message_id,
+                seed_key=branch_seed_key,
                 captured_widgets_out=captured_html_widgets,
             )
             clean_prose = cleaned or clean_prose
@@ -2285,8 +2472,9 @@ def commit_local_chat_reply(
         clean_prose, plugin_clean_report, ny_stats_increments = run_ny_bagu_pipeline(
             clean_prose,
             plugin_ny_bagu,
-            seed_key=message_id,
+            seed_key=branch_seed_key,
         )
+        mvu_updated_this_branch = False
         if mvu_diff or captured_html_widgets or mvu_analysis:
             if cur_mvu.get("enabled", True):
                 latest_w = captured_html_widgets[-1] if captured_html_widgets else {}
@@ -2301,6 +2489,7 @@ def commit_local_chat_reply(
                 )
                 if mvu_changed:
                     session.mvu_state_json = json.dumps(next_mvu, ensure_ascii=False)
+                    mvu_updated_this_branch = True
             try:
                 meta_obj = json.loads(getattr(msg, "meta_json", "") or "{}")
                 if not isinstance(meta_obj, dict):
@@ -2315,9 +2504,17 @@ def commit_local_chat_reply(
             if captured_html_widgets:
                 meta_obj["cardHtmlWidgets"] = captured_html_widgets[-4:]
             msg.meta_json = json.dumps(meta_obj, ensure_ascii=False)
+        if not mvu_updated_this_branch and pre_mvu_raw is not None:
+            session.mvu_state_json = pre_mvu_raw
+        story_updated_this_branch = False
         if state_patch:
+            base_story_raw = (
+                pre_story_raw
+                if pre_story_raw is not None
+                else (getattr(session, "story_state_json", "{}") or "{}")
+            )
             cur_st = normalize_story_state(
-                getattr(session, "story_state_json", "{}"),
+                base_story_raw,
                 initial_location=character.initial_location,
                 initial_affinity=character.initial_affinity,
             )
@@ -2332,6 +2529,7 @@ def commit_local_chat_reply(
                 if diff:
                     session.story_state_json = json.dumps(next_st, ensure_ascii=False)
                     story_state_diff = diff
+                    story_updated_this_branch = True
                     try:
                         meta_obj = json.loads(getattr(msg, "meta_json", "") or "{}")
                         if not isinstance(meta_obj, dict):
@@ -2340,6 +2538,23 @@ def commit_local_chat_reply(
                         meta_obj = {}
                     meta_obj["storyStateDiff"] = diff
                     msg.meta_json = json.dumps(meta_obj, ensure_ascii=False)
+        if not story_updated_this_branch and pre_story_raw is not None:
+            session.story_state_json = pre_story_raw
+        try:
+            meta_obj = json.loads(getattr(msg, "meta_json", "") or "{}")
+            if not isinstance(meta_obj, dict):
+                meta_obj = {}
+        except Exception:
+            meta_obj = {}
+        branch_snaps = meta_obj.get("branchStateSnapshots")
+        if not isinstance(branch_snaps, dict):
+            branch_snaps = {}
+        branch_snaps[str(max(0, int(req.branchIndex)))] = {
+            "storyStateJson": str(getattr(session, "story_state_json", "{}") or "{}"),
+            "mvuStateJson": str(getattr(session, "mvu_state_json", "{}") or "{}"),
+        }
+        meta_obj["branchStateSnapshots"] = branch_snaps
+        msg.meta_json = json.dumps(meta_obj, ensure_ascii=False)
         if inline_image_prompt or plugin_clean_report:
             try:
                 meta_obj = json.loads(getattr(msg, "meta_json", "") or "{}")
@@ -2497,6 +2712,7 @@ def update_message(
     if req.activeBranchIndex is not None:
         active_idx = max(0, min(len(branches) - 1, req.activeBranchIndex))
         msg.active_branch_index = active_idx
+        _sync_session_state_for_branch_switch(db, session, msg, active_idx)
 
     if req.content is not None and req.content.strip():
         branches[active_idx] = req.content.strip()
@@ -2544,6 +2760,9 @@ def delete_message(
     db.execute(delete(ArchivedMemoryBlock).where(ArchivedMemoryBlock.chat_id == msg.chat_id))
 
     deleted_ids: List[str] = [msg.id]
+    rollback_candidate: Optional[ChatMessageEntity] = None
+    if msg.role == "assistant":
+        rollback_candidate = msg
     # 若删除的是用户发言，且紧随其后的下一条是尚未生成有效正文的空壳中断/未完成 AI 占位，一并联动清理
     if msg.role == "user":
         next_row = db.scalar(
@@ -2562,7 +2781,30 @@ def delete_message(
                 next_branches = [""]
             if isinstance(next_branches, list) and len(next_branches) <= 1:
                 deleted_ids.append(next_row.id)
+                rollback_candidate = next_row
                 db.delete(next_row)
+
+    # 若删除的是末尾 AI 回复，将会话 story_state / mvu_state 回滚回该轮生成前基线，避免被删回复的思考状态残留到下一次重发
+    if rollback_candidate is not None:
+        has_newer_remaining = db.scalar(
+            select(ChatMessageEntity.id)
+            .where(
+                ChatMessageEntity.chat_id == msg.chat_id,
+                ChatMessageEntity.seq > rollback_candidate.seq,
+                ChatMessageEntity.id.notin_(deleted_ids),
+            )
+            .limit(1)
+        )
+        if has_newer_remaining is None:
+            try:
+                del_meta = json.loads(getattr(rollback_candidate, "meta_json", "") or "{}")
+                if isinstance(del_meta, dict):
+                    if isinstance(del_meta.get("preTurnStoryStateJson"), str):
+                        session.story_state_json = del_meta["preTurnStoryStateJson"]
+                    if isinstance(del_meta.get("preTurnMvuStateJson"), str):
+                        session.mvu_state_json = del_meta["preTurnMvuStateJson"]
+            except Exception:
+                pass
 
     db.delete(msg)
     db.commit()
@@ -3239,7 +3481,7 @@ async def generate_reply_suggestions(
 
 class EstimateCostRequest(BaseModel):
     draftText: str = Field(default="", max_length=20000)
-    maxOutputTokens: Optional[int] = Field(default=None, ge=64, le=32768)
+    maxOutputTokens: Optional[int] = Field(default=None, ge=64, le=65536)
 
 
 @router.post("/chats/{chat_id}/estimate")
@@ -3279,7 +3521,7 @@ def estimate_chat_request_cost(
     _, _, preset = _resolve_session_preset(db, current_user, session)
     default_max_out = int((preset.get("sampling") or {}).get("max_tokens") or 2048)
     max_output = int(req.maxOutputTokens or default_max_out)
-    input_limit = max(256, int(budget["contextLimitTokens"]) - max_output)
+    input_limit = max(256, _prompt_input_limit(budget, {"sampling": {"max_tokens": max_output}}))
     estimated_input_tokens = min(raw_input_tokens, input_limit)
 
     wallet_balance = round(float(current_user.wallet_balance or 0.0), 6)

@@ -145,7 +145,15 @@ _HISTORY_STATUS_RE = re.compile(
     re.IGNORECASE,
 )
 _HISTORY_COT_BLOCK_RE = re.compile(
-    r"<(think|thinking|thought|reasoning|cot|tucao|konatan_planning~?|planning|scratchpad|draft|img_prompt|story_state|moyu_choices)\b[^>]*>[\s\S]*?</\1\s*>",
+    r"<(think|thinking|thought|thoughts|thinking_process|thought_process|chain_of_thought|reasoning|cot|tucao|konatan_planning~?|plan|planning|scratchpad|draft|reflection|self_check|review|audit|analysis|inner_monologue|img_prompt|story_state|moyu_choices|思考|思考过程|思维链|推理|推演|规划|草稿|反思|自检|审查|吐槽|心声|内心思考)\b[^>]*>[\s\S]*?</\1\s*>",
+    re.IGNORECASE,
+)
+_HISTORY_UNCLOSED_COT_RE = re.compile(
+    r"<(?:think|thinking|thought|thoughts|thinking_process|thought_process|chain_of_thought|reasoning|cot|konatan_planning~?|scratchpad|思考|思考过程|思维链|推理)\b[^>]*>[\s\S]*$",
+    re.IGNORECASE,
+)
+_HISTORY_STRAY_COT_CLOSE_RE = re.compile(
+    r"</(?:think|thinking|thought|thoughts|thinking_process|thought_process|chain_of_thought|reasoning|cot|konatan_planning~?|scratchpad|思考|思考过程|思维链|推理)\s*>",
     re.IGNORECASE,
 )
 _HISTORY_DETAILS_BLOCK_RE = re.compile(
@@ -244,6 +252,9 @@ def clean_prompt_history(history, keep_recent=4, filters=()):
             if "<details" in content.lower():
                 content = _strip_cot_details_for_history(content)
             content = _HISTORY_COT_BLOCK_RE.sub("", content).strip()
+            # 同时清除因截断/中断遗留的未闭合思维链尾部及孤立闭合标签，防止旧轮半截思考灌回下轮上下文
+            content = _HISTORY_UNCLOSED_COT_RE.sub("", content).strip()
+            content = _HISTORY_STRAY_COT_CLOSE_RE.sub("", content).strip()
             if index < cutoff:
                 content = _HISTORY_STATUS_RE.sub("", content).strip()
             content = _MULTI_BLANK_LINE_RE.sub("\n\n", content).strip()

@@ -485,6 +485,14 @@ class GenerationHub:
                             if char_row is not None:
                                 init_card_raw = char_row.raw_card_json or ""
                                 init_emb_raw = char_row.embedded_lorebook_json or "[]"
+                    msg_row = init_db.get(ChatMessageEntity, task_state.message_id)
+                    if msg_row is not None:
+                        try:
+                            m_meta = json.loads(getattr(msg_row, "meta_json", "") or "{}")
+                            if isinstance(m_meta, dict) and isinstance(m_meta.get("preTurnMvuStateJson"), str):
+                                init_mvu_raw = m_meta["preTurnMvuStateJson"]
+                        except Exception:
+                            pass
                     return snap, did_hold, init_mvu_raw, init_card_raw, init_emb_raw
 
             user_snapshot, held, init_mvu_raw, init_card_raw, init_emb_raw = await asyncio.to_thread(_init_worker_db)
@@ -506,6 +514,7 @@ class GenerationHub:
                 state_idx = visible.lower().rfind("<story_state")
                 if state_idx != -1:
                     visible = visible[:state_idx].rstrip()
+                branch_seed_key = f"{task_state.message_id}:b{task_state.branch_index}"
                 if regex_scripts:
                     visible = apply_regex_scripts(
                         visible,
@@ -513,14 +522,14 @@ class GenerationHub:
                         streaming=True,
                         char_name=char_name,
                         user_name=user_name,
-                        seed_key=task_state.message_id,
+                        seed_key=branch_seed_key,
                     )
                 for ny_cfg in ny_bagu_configs:
                     visible = apply_ny_bagu_cleaner(
                         visible,
                         ny_cfg,
                         streaming=True,
-                        seed_key=task_state.message_id,
+                        seed_key=branch_seed_key,
                     )
                 if visible != task_state.display_text:
                     delta_visible = (
@@ -695,6 +704,7 @@ class GenerationHub:
             )
             if not enable_status_bar:
                 parsed_status = None
+            branch_seed_key = f"{task_state.message_id}:b{task_state.branch_index}"
             captured_html_widgets: List[Dict[str, str]] = []
             if regex_scripts:
                 cleaned = apply_regex_scripts(
@@ -702,7 +712,7 @@ class GenerationHub:
                     regex_scripts,
                     char_name=char_name,
                     user_name=user_name,
-                    seed_key=task_state.message_id,
+                    seed_key=branch_seed_key,
                     captured_widgets_out=captured_html_widgets,
                 )
                 clean_prose = cleaned or clean_prose
@@ -711,7 +721,7 @@ class GenerationHub:
             clean_prose, plugin_clean_report, ny_stats_increments = run_ny_bagu_pipeline(
                 clean_prose,
                 ny_bagu_configs,
-                seed_key=task_state.message_id,
+                seed_key=branch_seed_key,
             )
 
             # 若上游模型因长度上限或安全策略提前截断，附带明确提示便于排查
@@ -760,40 +770,66 @@ class GenerationHub:
                     )
                     if not saved:
                         raise ValueError("消息或活动分支已更新，本次生成未结算")
-                    if story_state_patch:
-                        chat_sess = finish_db.get(ChatSession, chat_id)
-                        if chat_sess is not None:
-                            cur_st = normalize_story_state(
-                                getattr(chat_sess, "story_state_json", "{}"),
-                                initial_location=default_location,
-                                initial_affinity=fallback_affinity,
+                    msg_ent = finish_db.get(ChatMessageEntity, task_state.message_id)
+                    chat_sess = finish_db.get(ChatSession, chat_id) if chat_id else None
+                    pre_story_raw: Optional[str] = None
+                    pre_mvu_raw: Optional[str] = None
+                    if msg_ent is not None:
+                        try:
+                            init_meta = json.loads(getattr(msg_ent, "meta_json", "") or "{}")
+                            if isinstance(init_meta, dict):
+                                if isinstance(init_meta.get("preTurnStoryStateJson"), str):
+                                    pre_story_raw = init_meta["preTurnStoryStateJson"]
+                                if isinstance(init_meta.get("preTurnMvuStateJson"), str):
+                                    pre_mvu_raw = init_meta["preTurnMvuStateJson"]
+                        except Exception:
+                            pass
+                    story_updated_this_branch = False
+                    if story_state_patch and chat_sess is not None:
+                        base_story_raw = (
+                            pre_story_raw
+                            if pre_story_raw is not None
+                            else (getattr(chat_sess, "story_state_json", "{}") or "{}")
+                        )
+                        cur_st = normalize_story_state(
+                            base_story_raw,
+                            initial_location=default_location,
+                            initial_affinity=fallback_affinity,
+                        )
+                        if cur_st.get("enabled", True) and cur_st.get("autoExtract", True):
+                            next_st, diff = apply_story_state_patch(
+                                cur_st,
+                                story_state_patch,
+                                source="ai",
+                                message_id=task_state.message_id,
+                                note="剧情自动推进",
                             )
-                            if cur_st.get("enabled", True) and cur_st.get("autoExtract", True):
-                                next_st, diff = apply_story_state_patch(
-                                    cur_st,
-                                    story_state_patch,
-                                    source="ai",
-                                    message_id=task_state.message_id,
-                                    note="剧情自动推进",
-                                )
-                                if diff:
-                                    chat_sess.story_state_json = json.dumps(next_st, ensure_ascii=False)
-                                    story_state_diff = diff
-                                    msg_ent = finish_db.get(ChatMessageEntity, task_state.message_id)
-                                    if msg_ent is not None:
-                                        try:
-                                            meta_obj = json.loads(getattr(msg_ent, "meta_json", "") or "{}")
-                                            if not isinstance(meta_obj, dict):
-                                                meta_obj = {}
-                                        except Exception:
+                            if diff:
+                                chat_sess.story_state_json = json.dumps(next_st, ensure_ascii=False)
+                                story_state_diff = diff
+                                story_updated_this_branch = True
+                                if msg_ent is not None:
+                                    try:
+                                        meta_obj = json.loads(getattr(msg_ent, "meta_json", "") or "{}")
+                                        if not isinstance(meta_obj, dict):
                                             meta_obj = {}
-                                        meta_obj["storyStateDiff"] = diff
-                                        msg_ent.meta_json = json.dumps(meta_obj, ensure_ascii=False)
+                                    except Exception:
+                                        meta_obj = {}
+                                    meta_obj["storyStateDiff"] = diff
+                                    msg_ent.meta_json = json.dumps(meta_obj, ensure_ascii=False)
+                    if not story_updated_this_branch and chat_sess is not None and pre_story_raw is not None:
+                        chat_sess.story_state_json = pre_story_raw
+
+                    mvu_updated_this_branch = False
                     if mvu_diff or captured_html_widgets or mvu_analysis:
-                        chat_sess = finish_db.get(ChatSession, chat_id)
                         if chat_sess is not None:
+                            base_mvu_raw = (
+                                pre_mvu_raw
+                                if pre_mvu_raw is not None
+                                else (getattr(chat_sess, "mvu_state_json", "{}") or "{}")
+                            )
                             cur_mvu = normalize_mvu_state(
-                                getattr(chat_sess, "mvu_state_json", "{}"),
+                                base_mvu_raw,
                                 init_data=card_mvu_init,
                             )
                             if cur_mvu.get("enabled", True):
@@ -809,7 +845,7 @@ class GenerationHub:
                                 )
                                 if mvu_changed:
                                     chat_sess.mvu_state_json = json.dumps(next_mvu, ensure_ascii=False)
-                        msg_ent = finish_db.get(ChatMessageEntity, task_state.message_id)
+                                    mvu_updated_this_branch = True
                         if msg_ent is not None:
                             try:
                                 meta_obj = json.loads(getattr(msg_ent, "meta_json", "") or "{}")
@@ -825,6 +861,25 @@ class GenerationHub:
                             if captured_html_widgets:
                                 meta_obj["cardHtmlWidgets"] = captured_html_widgets[-4:]
                             msg_ent.meta_json = json.dumps(meta_obj, ensure_ascii=False)
+                    if not mvu_updated_this_branch and chat_sess is not None and pre_mvu_raw is not None:
+                        chat_sess.mvu_state_json = pre_mvu_raw
+
+                    if msg_ent is not None and chat_sess is not None:
+                        try:
+                            meta_obj = json.loads(getattr(msg_ent, "meta_json", "") or "{}")
+                            if not isinstance(meta_obj, dict):
+                                meta_obj = {}
+                        except Exception:
+                            meta_obj = {}
+                        branch_snaps = meta_obj.get("branchStateSnapshots")
+                        if not isinstance(branch_snaps, dict):
+                            branch_snaps = {}
+                        branch_snaps[str(task_state.branch_index)] = {
+                            "storyStateJson": str(getattr(chat_sess, "story_state_json", "{}") or "{}"),
+                            "mvuStateJson": str(getattr(chat_sess, "mvu_state_json", "{}") or "{}"),
+                        }
+                        meta_obj["branchStateSnapshots"] = branch_snaps
+                        msg_ent.meta_json = json.dumps(meta_obj, ensure_ascii=False)
                     if inline_image_prompt or plugin_clean_report:
                         msg_ent = finish_db.get(ChatMessageEntity, task_state.message_id)
                         if msg_ent is not None:

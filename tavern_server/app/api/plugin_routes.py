@@ -7087,7 +7087,7 @@ async def sandbox_generate_raw(
             or req.response_length
             or 2048
         )
-        max_tokens = max(64, min(16384, int(max_tokens_raw)))
+        max_tokens = max(64, min(65536, int(max_tokens_raw)))
         sampling: Dict[str, Any] = {"max_tokens": max_tokens}
         top_p_raw = req.topP if req.topP is not None else req.top_p
         if top_p_raw is not None:

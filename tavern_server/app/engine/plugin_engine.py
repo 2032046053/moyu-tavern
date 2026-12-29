@@ -17,6 +17,7 @@ import shutil
 import socket
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
+import uuid
 import zipfile
 
 from sqlalchemy import select
@@ -242,7 +243,7 @@ def normalize_plugin_hooks(raw: Any) -> Dict[str, Any]:
         rep_pen = _safe_float(raw_extra.get("repetition_penalty"), 0.5, 2.0)
         if rep_pen is not None:
             extra_body["repetition_penalty"] = rep_pen
-        tb_val = _safe_int(raw_extra.get("thinking_budget"), 0, 32768)
+        tb_val = _safe_int(raw_extra.get("thinking_budget"), 0, 65536)
         if tb_val is not None:
             extra_body["thinking_budget"] = tb_val
 
@@ -1472,6 +1473,57 @@ def has_active_request_overrides(raw_ov: Any) -> bool:
     )
 
 
+_DYNAMIC_RUNTIME_INJECTION_PREFIXES = ("st_prompt_", "th_inj_", "st_ready_")
+
+
+def is_dynamic_runtime_plugin_injection(inj: Any) -> bool:
+    """判断提示词注入条目是否属于沙盒插件运行时动态写入（如 NDE 导演规划 setExtensionPrompt / TavernHelper injectPrompts）。"""
+    if not isinstance(inj, dict):
+        return False
+    inj_id = str(inj.get("id") or "").strip()
+    return any(inj_id.startswith(prefix) for prefix in _DYNAMIC_RUNTIME_INJECTION_PREFIXES)
+
+
+def capture_dynamic_plugin_injections_snapshot(
+    db: Session,
+    user_id: str,
+) -> Dict[str, List[Dict[str, Any]]]:
+    """冻结当前用户各启用插件的运行时动态提示词注入基线（供同一楼层连续重生成时隔离后续被放弃分支的异步插件回写）。"""
+    plugins = db.scalars(
+        select(UserPlugin)
+        .where(UserPlugin.user_id == user_id, UserPlugin.is_enabled.is_(True))
+        .order_by(UserPlugin.load_order.asc(), UserPlugin.created_at.asc())
+    ).all()
+    snapshot: Dict[str, List[Dict[str, Any]]] = {}
+    for plugin in plugins:
+        try:
+            manifest_obj = json.loads(plugin.manifest_json or "{}")
+            if isinstance(manifest_obj, dict) and (
+                manifest_obj.get("_isSettingsBackup") is True
+                or manifest_obj.get("type") == "settings_backup"
+            ):
+                continue
+        except Exception:
+            pass
+        try:
+            hooks = normalize_plugin_hooks(json.loads(plugin.hooks_json or "{}"))
+        except Exception:
+            continue
+        dyn_items: List[Dict[str, Any]] = []
+        for inj in hooks["promptInjections"]:
+            if not is_dynamic_runtime_plugin_injection(inj):
+                continue
+            item_copy = dict(inj)
+            if isinstance(item_copy.get("content"), str) and len(item_copy["content"]) > 16000:
+                item_copy["content"] = item_copy["content"][:16000]
+            dyn_items.append(item_copy)
+            if len(dyn_items) >= 32:
+                break
+        # 即使当前为空也记录 []：若本轮 Branch 0 结束后插件才首次写入动态思考规划，重生成本轮时可准确回退为空
+        snapshot[plugin.id] = dyn_items
+    return snapshot
+
+
 def apply_user_plugins_to_turn(
     db: Session,
     user_id: str,
@@ -1482,6 +1534,9 @@ def apply_user_plugins_to_turn(
     user_name: str,
     chat_id: str = "",
     record_logs: bool = True,
+    is_regenerate: bool = False,
+    regen_branch_index: int = 0,
+    dynamic_plugin_injections_override: Optional[Dict[str, List[Dict[str, Any]]]] = None,
 ) -> Tuple[List[Dict[str, str]], Dict[str, Any], List[Dict[str, Any]]]:
     """将当前用户已启用的全部插件钩子按 load_order 顺序应用到本轮对话请求中。
 
@@ -1493,7 +1548,15 @@ def apply_user_plugins_to_turn(
         .order_by(UserPlugin.load_order.asc(), UserPlugin.created_at.asc())
     ).all()
     if not plugins:
-        return list(messages), dict(sampling or {}), []
+        out_samp = dict(sampling or {})
+        if is_regenerate:
+            out_samp["_is_regenerate"] = True
+            out_samp["_regen_branch_index"] = int(regen_branch_index)
+            if isinstance(out_samp.get("extra_body"), dict) and "seed" in out_samp["extra_body"]:
+                eb = dict(out_samp["extra_body"])
+                eb.pop("seed", None)
+                out_samp["extra_body"] = eb
+        return list(messages), out_samp, []
 
     out_messages = [dict(m) for m in messages]
     out_sampling = dict(sampling or {})
@@ -1525,10 +1588,24 @@ def apply_user_plugins_to_turn(
             merged_macros.update(hooks["macros"])
             changes.append(f"宏 {len(hooks['macros'])} 项")
 
-        # 2. Prompt injections（带严格内容去重，避免重复注入同类系统指令导致上下文膨胀与复读）
+        # 2. Prompt injections（带严格内容去重；连续重生成时将运行时动态注入冻结至本轮前基线，防止上一次被放弃分支的异步导演思考串台）
         inj_count = 0
         existing_texts = [str(m.get("content") or "") for m in out_messages]
-        for inj in hooks["promptInjections"]:
+        raw_injections = hooks["promptInjections"]
+        if (
+            dynamic_plugin_injections_override is not None
+            and plugin.id in dynamic_plugin_injections_override
+        ):
+            static_injs = [
+                inj for inj in raw_injections if not is_dynamic_runtime_plugin_injection(inj)
+            ]
+            frozen_dyn_injs = normalize_plugin_hooks(
+                {"promptInjections": dynamic_plugin_injections_override.get(plugin.id) or []}
+            )["promptInjections"]
+            effective_injections = [*static_injs, *frozen_dyn_injs]
+        else:
+            effective_injections = raw_injections
+        for inj in effective_injections:
             if not inj.get("enabled", True):
                 continue
             text = expand_macros(inj["content"], char_name, user_name)
@@ -1651,14 +1728,15 @@ def apply_user_plugins_to_turn(
             if ov.get("sessionIdMode") in ("fixed", "random"):
                 mode = ov["sessionIdMode"]
                 out_sampling["session_id_mode"] = mode
-                if mode == "fixed":
+                if mode == "fixed" and not is_regenerate:
                     seed_src = f"{user_id}:{chat_id or char_name}"
                     out_sampling["session_id"] = "moyu_" + hashlib.sha256(seed_src.encode("utf-8")).hexdigest()[:24]
                 else:
-                    out_sampling["session_id"] = "moyu_rnd_" + hashlib.sha256(
-                        f"{user_id}:{datetime.now(timezone.utc).timestamp()}:{plugin.id}".encode("utf-8")
-                    ).hexdigest()[:24]
-                ov_applied.append(f"session={mode}")
+                    # 连续重生成或 random 模式下强制派生本次独立 session_id，避免中转/反代按固定 X-Session-Id 粘性复用上一分支思考缓存
+                    salt = f"{user_id}:{chat_id or char_name}:b{regen_branch_index}:{uuid.uuid4().hex}:{plugin.id}"
+                    prefix = "moyu_rg_" if is_regenerate else "moyu_rnd_"
+                    out_sampling["session_id"] = prefix + hashlib.sha256(salt.encode("utf-8")).hexdigest()[:24]
+                ov_applied.append(f"session={mode}{'(regen-fresh)' if (mode == 'fixed' and is_regenerate) else ''}")
             if str(ov.get("assistantPrefill") or "").strip():
                 prefill_text = expand_macros(str(ov["assistantPrefill"]), char_name, user_name)
                 for mk, mv in merged_macros.items():
@@ -1723,6 +1801,14 @@ def apply_user_plugins_to_turn(
         out_sampling["regex_scripts"] = merged_regex
     if merged_ny_bagu:
         out_sampling["ny_bagu_configs"] = merged_ny_bagu
+    if is_regenerate:
+        out_sampling["_is_regenerate"] = True
+        out_sampling["_regen_branch_index"] = int(regen_branch_index)
+        # 重生成时移除固定 seed，避免确定性采样反复复读上一次思考链
+        if isinstance(out_sampling.get("extra_body"), dict) and "seed" in out_sampling["extra_body"]:
+            eb = dict(out_sampling["extra_body"])
+            eb.pop("seed", None)
+            out_sampling["extra_body"] = eb
 
     return out_messages, out_sampling, applied_summary
 

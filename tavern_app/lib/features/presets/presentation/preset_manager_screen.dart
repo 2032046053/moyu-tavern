@@ -2382,18 +2382,121 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
             current.copyWith(sampling: s.copyWith(topP: v)),
           ),
         ),
-        sliderTile(
-          title: '最大回复长度 (Max Tokens)',
-          subtitle: '单次回复允许生成的最大 Token 上限（带长思维链的预设建议设为 6144~16384）',
-          valueText: '${s.maxTokens}',
-          value: s.maxTokens.toDouble(),
-          min: 256,
-          max: 16384,
-          divisions: 63,
-          onChanged: (v) => _updateEditing(
-            current.copyWith(
-              sampling: s.copyWith(maxTokens: (v / 256).round() * 256),
-            ),
+        Container(
+          key: const Key('preset_max_tokens_card'),
+          margin: const EdgeInsets.only(bottom: 10),
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+          decoration: BoxDecoration(
+            color: tokens.surfaceElevated,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: tokens.glassBorder),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '最大回复长度 (Max Tokens)',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: tokens.primaryText,
+                      ),
+                    ),
+                  ),
+                  InkWell(
+                    key: const Key('preset_max_tokens_edit_btn'),
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () => _openMaxTokensInputDialog(current),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: tokens.accent.withOpacityCompat(0.14),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: tokens.accent.withOpacityCompat(0.35),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '${s.maxTokens}',
+                            key: const Key('preset_max_tokens_value_text'),
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: tokens.accent,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(
+                            Icons.edit_rounded,
+                            size: 13,
+                            color: tokens.accent,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 2),
+              Text(
+                '单次回复允许生成的最大 Token 上限（支持最高 65536，长思维链预设建议 8192~32768；点击右上角数值可精确输入）',
+                style: TextStyle(fontSize: 12.6, color: tokens.secondaryText),
+              ),
+              Slider(
+                key: const Key('preset_max_tokens_slider'),
+                value: s.maxTokens.toDouble().clamp(256.0, 65536.0),
+                min: 256,
+                max: 65536,
+                divisions: 255,
+                activeColor: tokens.accent,
+                onChanged: (v) => _updateEditing(
+                  current.copyWith(
+                    sampling: s.copyWith(
+                      maxTokens: ((v / 256).round() * 256).clamp(128, 65536),
+                    ),
+                  ),
+                ),
+              ),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final presetVal in const [
+                    (2048, '2K'),
+                    (4096, '4K'),
+                    (8192, '8K'),
+                    (16384, '16K'),
+                    (30000, '30000'),
+                    (32768, '32K'),
+                    (65536, '64K'),
+                  ])
+                    ChoiceChip(
+                      key: Key('preset_max_tokens_chip_${presetVal.$1}'),
+                      selected: s.maxTokens == presetVal.$1,
+                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      label: Text(
+                        presetVal.$2,
+                        style: const TextStyle(fontSize: 11.8),
+                      ),
+                      onSelected: (_) => _updateEditing(
+                        current.copyWith(
+                          sampling: s.copyWith(maxTokens: presetVal.$1),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
           ),
         ),
         sliderTile(
@@ -2545,6 +2648,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                       (8192, '8K'),
                       (16384, '16K'),
                       (32768, '32K'),
+                      (65536, '64K'),
                     ])
                       ChoiceChip(
                         selected: s.thinkingBudget == b.$1,
@@ -2592,6 +2696,20 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
         ),
       ],
     );
+  }
+
+  /// 精确输入最大回复长度（支持 128 ~ 65536 任意整数，如 30000 不被步长取整）
+  Future<void> _openMaxTokensInputDialog(PromptPresetModel current) async {
+    final s = current.sampling;
+    final result = await showDialog<int>(
+      context: context,
+      builder: (_) => _MaxTokensInputDialog(initialValue: s.maxTokens),
+    );
+    if (result != null && mounted) {
+      _updateEditing(
+        current.copyWith(sampling: s.copyWith(maxTokens: result)),
+      );
+    }
   }
 
   /// 阶段 C：正则实时调试沙盒（所见即所得测试当前预设的全部启用正则脚本）
@@ -2826,5 +2944,92 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
         },
       ),
     ).whenComplete(inputCtrl.dispose);
+  }
+}
+
+class _MaxTokensInputDialog extends StatefulWidget {
+  const _MaxTokensInputDialog({required this.initialValue});
+
+  final int initialValue;
+
+  @override
+  State<_MaxTokensInputDialog> createState() => _MaxTokensInputDialogState();
+}
+
+class _MaxTokensInputDialogState extends State<_MaxTokensInputDialog> {
+  late final TextEditingController _ctrl;
+  String? _errorText;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: '${widget.initialValue}');
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final parsed = int.tryParse(_ctrl.text.trim());
+    if (parsed == null || parsed < 128 || parsed > 65536) {
+      setState(() {
+        _errorText = '请输入 128 ~ 65536 之间的有效整数';
+      });
+      return;
+    }
+    Navigator.of(context).pop(parsed);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    return AlertDialog(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+      ),
+      title: const Text(
+        '精确设置最大回复长度',
+        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '可填写 128 ~ 65536 之间的任意整数（例如外部预设常用的 30000、32768、65536）。',
+            style: TextStyle(fontSize: 12.5, color: tokens.secondaryText),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            key: const Key('preset_max_tokens_dialog_input'),
+            controller: _ctrl,
+            autofocus: true,
+            keyboardType: TextInputType.number,
+            onSubmitted: (_) => _submit(),
+            decoration: InputDecoration(
+              labelText: 'Max Tokens',
+              hintText: '如 30000',
+              errorText: _errorText,
+              border: const OutlineInputBorder(),
+              isDense: true,
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const Key('preset_max_tokens_dialog_confirm'),
+          onPressed: _submit,
+          child: const Text('确定'),
+        ),
+      ],
+    );
   }
 }

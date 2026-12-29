@@ -153,6 +153,7 @@ class ChatMessageItem extends StatelessWidget {
     List<Shadow>? bubbleTextShadows,
   }) {
     Widget buildFor(String resolvedText) => RichRpText(
+          key: ValueKey('rp_${message.id}_${message.activeBranchIndex}'),
           text: resolvedText,
           fontSize: fontSize,
           lineHeight: lineHeight,

@@ -76,7 +76,7 @@ def native_request(base, model, key, messages, sampling, temperature=None):
         if not disable_thinking and thinking_budget is not None and thinking_budget >= 1024:
             # Anthropic extended thinking 要求 max_tokens > budget_tokens 且不可附带自定义 temperature/top_p/top_k
             if max_tokens <= thinking_budget:
-                body["max_tokens"] = min(32768, thinking_budget + 1024)
+                body["max_tokens"] = min(65536, thinking_budget + 1024)
             body["thinking"] = {"type": "enabled", "budget_tokens": thinking_budget}
             thinking_enabled = True
         if not thinking_enabled:
@@ -91,6 +91,8 @@ def native_request(base, model, key, messages, sampling, temperature=None):
         headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
         if session_id:
             headers["X-Session-Id"] = session_id
+        if params.get("_is_regenerate"):
+            headers["Cache-Control"] = "no-cache"
         return "claude", endpoint, headers, body
     root = base if path.endswith(("/v1", "/v1beta")) else base + "/v1beta"
     endpoint = root + "/models/" + quote(model.removeprefix("models/"), safe="") + ":streamGenerateContent?alt=sse"
@@ -120,6 +122,8 @@ def native_request(base, model, key, messages, sampling, temperature=None):
     headers = {"x-goog-api-key": key}
     if session_id:
         headers["X-Session-Id"] = session_id
+    if params.get("_is_regenerate"):
+        headers["Cache-Control"] = "no-cache"
     return "gemini", endpoint, headers, body
 
 

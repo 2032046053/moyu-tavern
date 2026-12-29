@@ -159,9 +159,10 @@ def prepare_cache_aware_payload(
         payload["min_p"] = float(samp["min_p"])
 
     # 插件安全扩展参数（仅透传白名单字段，兼容预设 thinkingBudget 与插件 extra_body.thinking_budget）
+    is_regenerate = bool(samp.get("_is_regenerate", False))
     extra_body = samp.get("extra_body")
     if isinstance(extra_body, dict):
-        if extra_body.get("seed") is not None:
+        if extra_body.get("seed") is not None and not is_regenerate:
             payload["seed"] = int(extra_body["seed"])
         if extra_body.get("repetition_penalty") is not None:
             payload["repetition_penalty"] = float(extra_body["repetition_penalty"])
@@ -184,6 +185,9 @@ def prepare_cache_aware_payload(
     session_id = str(samp.get("session_id") or "").strip()
     if session_id:
         extra_headers["X-Session-Id"] = session_id
+    if is_regenerate:
+        # 连续重生成时告知中间代理/CDN 禁用响应缓存，防止命中上一分支的思考与输出缓存
+        extra_headers["Cache-Control"] = "no-cache"
 
     if is_openrouter:
         extra_headers["HTTP-Referer"] = "https://tavern.moyubooks.icu"
@@ -353,6 +357,7 @@ async def stream_llm_completion(
 
             async with client.stream("POST", endpoint, headers=headers, json=payload) as resp:
                 resp.raise_for_status()
+                in_reasoning = False
                 async for line in resp.aiter_lines():
                     if not line or not line.startswith("data:"):
                         continue
@@ -391,15 +396,24 @@ async def stream_llm_completion(
                     delta = choice0.get("delta")
                     if not isinstance(delta, dict):
                         continue
-                    # 兼容 DeepSeek R1 reasoning_content 包裹进 <think>
+                    # 兼容 DeepSeek R1 / 思考模型 reasoning_content：合并为单对完整 <think>...</think>，杜绝逐字碎片标签
                     reasoning = delta.get("reasoning_content")
                     if reasoning:
                         emitted_any = True
-                        yield f"<think>{reasoning}</think>"
+                        if not in_reasoning:
+                            in_reasoning = True
+                            yield "<think>"
+                        yield str(reasoning)
                     content = delta.get("content")
                     if content:
                         emitted_any = True
+                        if in_reasoning:
+                            in_reasoning = False
+                            yield "</think>"
                         yield str(content)
+                if in_reasoning:
+                    in_reasoning = False
+                    yield "</think>"
             return
         except httpx.HTTPStatusError as exc:
             # 兼容不支持 xhigh / reasoning_effort / thinking_budget 的上游模型或中转站：零输出前平滑降级重试
