@@ -658,7 +658,7 @@ def extract_safe_plugin_zip(
         saved_files: List[str] = []
         for info, rel in normalized_files:
             dest = (resolved_root / rel).resolve()
-            if not str(dest).startswith(str(resolved_root)):
+            if not dest.is_relative_to(resolved_root):
                 continue
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(zf.read(info))

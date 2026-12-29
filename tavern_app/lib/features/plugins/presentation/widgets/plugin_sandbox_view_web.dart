@@ -94,6 +94,9 @@ class _WebPluginSandboxIframeState extends State<_WebPluginSandboxIframe> {
         .forTarget(web.window)
         .listen((ev) {
       try {
+        // 严格校验消息来源归属当前 iframe，防止多插件保活池中事件被重复触发 N 次（如 /send 连发）
+        final frameWin = _iframe?.contentWindow;
+        if (frameWin == null || ev.source != frameWin) return;
         final raw = ev.data.dartify();
         if (raw is! String) return;
         final parsed = jsonDecode(raw);
@@ -129,6 +132,17 @@ class _WebPluginSandboxIframeState extends State<_WebPluginSandboxIframe> {
               }
             }
             break;
+          case 'llm_generate_raw':
+            final reqId =
+                payload is Map ? (payload['requestId']?.toString() ?? '') : '';
+            if (reqId.isNotEmpty) {
+              _postHostMap(<String, dynamic>{
+                'type': 'llm_generate_raw_result',
+                'requestId': reqId,
+                'fallbackToServer': true,
+              });
+            }
+            break;
           default:
             break;
         }
@@ -136,16 +150,20 @@ class _WebPluginSandboxIframeState extends State<_WebPluginSandboxIframe> {
     });
   }
 
-  void _postHostEvent(String type) {
+  void _postHostMap(Map<String, dynamic> data) {
     final win = _iframe?.contentWindow;
     if (win == null) return;
     try {
       final msg = jsonEncode(<String, dynamic>{
         'source': 'moyu_host',
-        'type': type,
+        ...data,
       });
       win.postMessage(msg.toJS, '*'.toJS);
     } catch (_) {}
+  }
+
+  void _postHostEvent(String type) {
+    _postHostMap(<String, dynamic>{'type': type});
   }
 
   @override

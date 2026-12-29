@@ -14,15 +14,28 @@ import '../../../../core/platform/windows_webview_env.dart';
 import 'plugin_sandbox_view.dart'
     show PluginFloatingBallMeta, isSameSandboxTargetUrl;
 
-final RegExp _sandboxThinkBlockRe =
-    RegExp(r'<think\b[^>]*>[\s\S]*?</think>\s*', caseSensitive: false);
-final RegExp _sandboxUnclosedThinkRe =
-    RegExp(r'<think\b[^>]*>[\s\S]*$', caseSensitive: false);
+final RegExp _sandboxThinkBlockRe = RegExp(
+  r'<(think|thinking|thought|reasoning)\b[^>]*>[\s\S]*?</\1>\s*',
+  caseSensitive: false,
+);
+final RegExp _sandboxUnclosedThinkRe = RegExp(
+  r'<(?:think|thinking|thought|reasoning)\b[^>]*>[\s\S]*$',
+  caseSensitive: false,
+);
 
 String _stripSandboxThinking(String raw) {
-  if (raw.isEmpty || !raw.toLowerCase().contains('<think')) return raw;
+  if (raw.isEmpty) return raw;
+  final low = raw.toLowerCase();
+  if (!low.contains('<think') &&
+      !low.contains('<thought') &&
+      !low.contains('<reasoning')) {
+    return raw;
+  }
   var cleaned = raw.replaceAll(_sandboxThinkBlockRe, '');
-  if (cleaned.toLowerCase().contains('<think')) {
+  final cleanedLow = cleaned.toLowerCase();
+  if (cleanedLow.contains('<think') ||
+      cleanedLow.contains('<thought') ||
+      cleanedLow.contains('<reasoning')) {
     final before = cleaned.replaceAll(_sandboxUnclosedThinkRe, '').trim();
     if (before.isNotEmpty) cleaned = before;
   }
@@ -284,12 +297,27 @@ class _WindowsPluginSandboxViewState extends State<_WindowsPluginSandboxView> {
         'model': st.activeModelName,
       });
     } catch (e) {
-      _postHostMap(<String, dynamic>{
-        'type': 'llm_generate_raw_result',
-        'requestId': requestId,
-        'ok': false,
-        'error': '本机订阅主连接调用失败：$e',
-      });
+      final errStr = e.toString();
+      final errLow = errStr.toLowerCase();
+      final shouldFallback = !LocalSubscriptionManager.instance.state.isActive ||
+          errLow.contains('not connected') ||
+          errLow.contains('未连接') ||
+          errLow.contains('未激活') ||
+          errLow.contains('未登录');
+      if (shouldFallback) {
+        _postHostMap(<String, dynamic>{
+          'type': 'llm_generate_raw_result',
+          'requestId': requestId,
+          'fallbackToServer': true,
+        });
+      } else {
+        _postHostMap(<String, dynamic>{
+          'type': 'llm_generate_raw_result',
+          'requestId': requestId,
+          'ok': false,
+          'error': '本机订阅主连接调用失败：$errStr',
+        });
+      }
     }
   }
 
@@ -544,18 +572,22 @@ class _AndroidPluginSandboxViewState extends State<_AndroidPluginSandboxView> {
     });
   }
 
-  void _postHostEvent(String type) {
+  void _postHostMap(Map<String, dynamic> data) {
     final ch = _channel;
     if (ch == null) return;
     final payload = jsonEncode(<String, dynamic>{
       'source': 'moyu_host',
-      'type': type,
+      ...data,
     });
     unawaited(
       ch.invokeMethod('postHostMessage', <String, dynamic>{
         'payload': payload,
       }).catchError((_) {}),
     );
+  }
+
+  void _postHostEvent(String type) {
+    _postHostMap(<String, dynamic>{'type': type});
   }
 
   @override
@@ -604,6 +636,16 @@ class _AndroidPluginSandboxViewState extends State<_AndroidPluginSandboxView> {
               onChatMutated: widget.onChatMutated,
               onPresetChanged: widget.onPresetChanged,
               onFloatingBallMeta: widget.onFloatingBallMeta,
+              onLocalLlmGenerateRaw: (payload) {
+                final reqId = (payload['requestId'] ?? '').toString().trim();
+                if (reqId.isNotEmpty) {
+                  _postHostMap(<String, dynamic>{
+                    'type': 'llm_generate_raw_result',
+                    'requestId': reqId,
+                    'fallbackToServer': true,
+                  });
+                }
+              },
             );
           }
           return null;

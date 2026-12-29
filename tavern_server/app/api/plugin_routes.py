@@ -176,13 +176,13 @@ class SandboxGenerateRawRequest(BaseModel):
     systemPrompt: Optional[str] = None
     system_prompt: Optional[str] = None
     prefill: Optional[str] = None
-    temperature: Optional[float] = None
-    maxTokens: Optional[int] = None
-    max_tokens: Optional[int] = None
-    responseLength: Optional[int] = None
-    response_length: Optional[int] = None
-    topP: Optional[float] = None
-    top_p: Optional[float] = None
+    temperature: Optional[Any] = None
+    maxTokens: Optional[Any] = None
+    max_tokens: Optional[Any] = None
+    responseLength: Optional[Any] = None
+    response_length: Optional[Any] = None
+    topP: Optional[Any] = None
+    top_p: Optional[Any] = None
     jsonSchema: Optional[Dict[str, Any]] = None
     json_schema: Optional[Dict[str, Any]] = None
     responseFormat: Optional[Dict[str, Any]] = None
@@ -193,37 +193,113 @@ class SandboxGenerateRawRequest(BaseModel):
     model: Optional[str] = None
 
 
-_THINK_BLOCK_RE = re.compile(r"<think\b[^>]*>[\s\S]*?</think>\s*", re.IGNORECASE)
-_UNCLOSED_THINK_RE = re.compile(r"<think\b[^>]*>[\s\S]*$", re.IGNORECASE)
+def _coerce_opt_float(val: Any) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        return float(val)
+    s = str(val).strip()
+    if not s or s.lower() in ("null", "none", "undefined", "nan"):
+        return None
+    try:
+        return float(s)
+    except (TypeError, ValueError):
+        return None
+
+
+def _coerce_opt_int(val: Any) -> Optional[int]:
+    f = _coerce_opt_float(val)
+    if f is None:
+        return None
+    try:
+        return int(f)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+_THINK_BLOCK_RE = re.compile(
+    r"<(think|thinking|thought|reasoning)\b[^>]*>[\s\S]*?</\1>\s*",
+    re.IGNORECASE,
+)
+_UNCLOSED_THINK_RE = re.compile(
+    r"<(?:think|thinking|thought|reasoning)\b[^>]*>[\s\S]*$",
+    re.IGNORECASE,
+)
 
 
 def _strip_thinking_tags(raw: str) -> str:
-    """与 SillyTavern 原生 generateRaw 保持一致：剥离推理链 <think> 标签，仅保留纯模型正文。"""
+    """与 SillyTavern 原生 generateRaw 保持一致：剥离推理链 <think>/<thinking>/<thought>/<reasoning> 标签，仅保留纯模型正文。"""
     text = str(raw or "")
-    if not text or "<think" not in text.lower():
+    low = text.lower()
+    if not text or (
+        "<think" not in low
+        and "<thought" not in low
+        and "<reasoning" not in low
+    ):
         return text
     cleaned = _THINK_BLOCK_RE.sub("", text)
-    if "<think" in cleaned.lower():
+    c_low = cleaned.lower()
+    if "<think" in c_low or "<thought" in c_low or "<reasoning" in c_low:
         before = _UNCLOSED_THINK_RE.sub("", cleaned).strip()
         if before:
             cleaned = before
     return cleaned.strip() if cleaned.strip() else text.strip()
 
 
+def _format_sandbox_llm_error(exc: Exception) -> str:
+    """将上游超时、HTTP 状态码 JSON 错误或网络异常转换为简洁可读的中文提示。"""
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException)):
+        return "请求超时（超过 120 秒），请稍后重试或减少单次提交的剧情长度"
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
+        status = exc.response.status_code
+        detail = ""
+        try:
+            body = exc.response.json()
+            if isinstance(body, dict):
+                err = body.get("error")
+                if isinstance(err, dict):
+                    detail = str(err.get("message") or err.get("detail") or "").strip()
+                elif isinstance(err, str):
+                    detail = err.strip()
+                if not detail:
+                    detail = str(body.get("detail") or body.get("message") or "").strip()
+        except Exception:
+            detail = (exc.response.text or "").strip()
+        detail = re.sub(r"\s+", " ", detail)[:220]
+        return f"上游返回 HTTP {status}" + (f"：{detail}" if detail else "")
+    text = str(exc).strip()
+    return text[:260] if text else exc.__class__.__name__
+
+
 def _resolve_sandbox_main_connection(
     db: Session,
     user: User,
 ) -> tuple[str, str, Optional[OfficialModelSnapshot]]:
-    """解析用户当前酒馆主连接（与主聊天路由保持一致，支持服务端订阅 / 官方模型 / 自定义接口）。"""
+    """解析用户当前酒馆主连接（与主聊天路由保持一致，支持服务端订阅 / 官方模型含默认回退 / 自定义接口）。"""
     cg = chatgpt_plan.for_user(user)
     if cg:
         return "chatgpt_plan", str(getattr(cg, "model", "") or "ChatGPT 订阅"), None
     gm = gemini_plan.for_user(user)
     if gm:
         return "gemini_plan", str(getattr(gm, "model", "") or "Gemini 订阅"), None
-    if (user.llm_channel_mode or "").strip().lower() == "official" and user.official_model_id:
-        om = db.get(OfficialModel, user.official_model_id)
-        if om is not None and bool(getattr(om, "is_enabled", True)):
+    if (user.llm_channel_mode or "").strip().lower() == "official":
+        om: Optional[OfficialModel] = None
+        if user.official_model_id:
+            cand = db.get(OfficialModel, user.official_model_id)
+            if cand is not None and bool(getattr(cand, "is_enabled", True)):
+                om = cand
+        if om is None:
+            # 与主聊天路由一致：若用户处于官方渠道但尚未手动保存默认模型或原模型已下架，自动回退首个已启用的官方模型
+            candidates = db.scalars(
+                select(OfficialModel)
+                .where(OfficialModel.is_enabled.is_(True))
+                .order_by(OfficialModel.sort_order.asc(), OfficialModel.id.asc())
+            ).all()
+            for cand in candidates:
+                if OfficialModelSnapshot.from_model(cand).has_api_key:
+                    om = cand
+                    break
+        if om is not None:
             snap = OfficialModelSnapshot.from_model(om)
             if snap.has_api_key:
                 return "official", (om.display_name or om.model_name or "官方模型"), snap
@@ -400,7 +476,7 @@ def _resolve_rel_storage_path(storage_dir: str) -> Optional[Path]:
         return None
     root = _plugins_root_dir().resolve()
     target = (root / rel).resolve()
-    if not str(target).startswith(str(root)):
+    if not target.is_relative_to(root):
         return None
     return target
 
@@ -1463,10 +1539,14 @@ async def _fetch_remote_plugin_bytes(url: str) -> tuple[bytes, str, str, str]:
                                     raise HTTPException(status_code=400, detail="远程插件包超过 25 MB 上限")
                                 chunks.append(chunk)
                             raw = b"".join(chunks)
-                            # 过滤误下载到的 GitHub/网页 HTML 登录页或 404 页
-                            if raw and kind == "zip" and raw[:4] != b"PK\x03\x04":
-                                head_sniff = raw[:256].lstrip().lower()
-                                if head_sniff.startswith((b"<!doctype html", b"<html")) or "text/html" in content_type:
+                            # 过滤误下载到的 GitHub/网页 HTML 登录页、拦截页或 404 页（覆盖 zip / js / json）
+                            if raw and raw[:4] != b"PK\x03\x04":
+                                head_sniff = raw[:512].lstrip().lower()
+                                is_html_page = (
+                                    head_sniff.startswith((b"<!doctype html", b"<html", b"<!--"))
+                                    and (b"<head" in head_sniff or b"<body" in head_sniff or b"<title" in head_sniff or head_sniff.startswith((b"<!doctype html", b"<html")))
+                                ) or "text/html" in content_type
+                                if is_html_page:
                                     status_code = 422
                                     break
                             resp_data = raw
@@ -1582,6 +1662,46 @@ async def install_plugin_from_url(
                 manifest=parsed["manifest"],
             )
 
+    # 若当前用户自己已经安装过完全一致的插件包，直接复用已有记录并启用，避免重复 URL 安装堆叠双倍钩子
+    existing_same = (
+        db.scalar(
+            select(UserPlugin).where(
+                UserPlugin.user_id == current_user.id,
+                UserPlugin.id != plugin.id,
+                UserPlugin.content_hash == content_hash,
+            )
+        )
+        if content_hash
+        else None
+    )
+    if existing_same is not None:
+        db.delete(plugin)
+        existing_same.is_enabled = True
+        if blob_rel:
+            existing_same.storage_dir = blob_rel
+        if clean_url and not existing_same.source_url:
+            existing_same.source_url = clean_url
+        existing_same.updated_at = datetime.now(timezone.utc)
+        shared_pkg, lib_dedup = _register_shared_library_package(
+            db,
+            parsed=parsed,
+            uploader=current_user,
+            storage_dir=blob_rel,
+            content_hash=content_hash,
+            source_type=existing_same.source_type or "git_url",
+            source_url=clean_url,
+        )
+        if shared_pkg is not None:
+            existing_same.shared_package_id = shared_pkg.id
+        db.commit()
+        db.refresh(existing_same)
+        return {
+            "plugin": _serialize_plugin(existing_same, include_detail=True, include_sandbox_url=True),
+            "alreadyInstalled": True,
+            "deduplicatedInLibrary": True,
+            "sharedPackageId": shared_pkg.id if shared_pkg else "",
+        }
+
     plugin.slug = parsed["slug"]
     plugin.name = parsed["name"]
     plugin.version = parsed["version"]
@@ -1670,7 +1790,13 @@ def update_user_plugin(
         except Exception:
             old_settings = {}
         merged_settings = merge_protected_ny_bagu_stats(old_settings, req.settings)
-        plugin.settings_json = json.dumps(merged_settings, ensure_ascii=False)
+        serialized_settings = json.dumps(merged_settings, ensure_ascii=False)
+        if len(serialized_settings.encode("utf-8")) > 4 * 1024 * 1024:
+            raise HTTPException(
+                status_code=413,
+                detail="插件设置存储体积超过 4 MB 上限，请清理插件缓存数据后再试",
+            )
+        plugin.settings_json = serialized_settings
     if req.hooks is not None:
         normalized_hooks = normalize_plugin_hooks(req.hooks)
         plugin.hooks_json = json.dumps(normalized_hooks, ensure_ascii=False)
@@ -2338,7 +2464,13 @@ def sync_sandbox_plugin_state(
         except Exception:
             old_settings = {}
         merged_settings = merge_protected_ny_bagu_stats(old_settings, req.settings)
-        plugin.settings_json = json.dumps(merged_settings, ensure_ascii=False)
+        serialized_settings = json.dumps(merged_settings, ensure_ascii=False)
+        if len(serialized_settings.encode("utf-8")) > 4 * 1024 * 1024:
+            raise HTTPException(
+                status_code=413,
+                detail="插件设置存储体积超过 4 MB 上限，请清理插件缓存数据后再试",
+            )
+        plugin.settings_json = serialized_settings
     if req.hooks is not None:
         if req.mergeHooks:
             try:
@@ -2890,6 +3022,71 @@ def _render_sandbox_host_html(
                 }});
               }}
             }})();
+          }}
+          if (
+            cleanPathOnly === '/csrf-token' ||
+            cleanPathOnly === 'csrf-token'
+          ) {{
+            return Promise.resolve(new Response(JSON.stringify({{ token: 'moyu-sandbox-csrf' }}), {{
+              status: 200,
+              headers: {{ 'Content-Type': 'application/json' }},
+            }}));
+          }}
+          if (
+            cleanPathOnly === '/api/backends/chat-completions/status' ||
+            cleanPathOnly === 'api/backends/chat-completions/status'
+          ) {{
+            const ready = Boolean(window.__MOYU_ST_RUNTIME__?.stContext?.onlineStatus !== 'offline');
+            return Promise.resolve(new Response(JSON.stringify({{ result: ready, status: ready ? 'ok' : 'offline' }}), {{
+              status: 200,
+              headers: {{ 'Content-Type': 'application/json' }},
+            }}));
+          }}
+          if (
+            cleanPathOnly === '/api/settings/get' ||
+            cleanPathOnly === 'api/settings/get'
+          ) {{
+            const extSet = window.__MOYU_ST_RUNTIME__?.extension_settings || {{}};
+            return Promise.resolve(new Response(JSON.stringify({{
+              settings: JSON.stringify({{ extension_settings: extSet }}),
+              extension_settings: extSet,
+            }}), {{
+              status: 200,
+              headers: {{ 'Content-Type': 'application/json' }},
+            }}));
+          }}
+          if (
+            cleanPathOnly === '/api/worldinfo/list' ||
+            cleanPathOnly === 'api/worldinfo/list'
+          ) {{
+            const wbNames = (window.TavernHelper && typeof window.TavernHelper.getWorldbookNames === 'function')
+              ? window.TavernHelper.getWorldbookNames()
+              : [];
+            return Promise.resolve(new Response(JSON.stringify(wbNames), {{
+              status: 200,
+              headers: {{ 'Content-Type': 'application/json' }},
+            }}));
+          }}
+          if (/^\\/?api\\/tokenizers\\/[^/]+\\/count$/.test(cleanPathOnly)) {{
+            let rawText = '';
+            try {{
+              const rawBody = init && typeof init.body === 'string' ? init.body : '{{}}';
+              const bodyObj = JSON.parse(rawBody || '{{}}');
+              if (typeof bodyObj.text === 'string') {{
+                rawText = bodyObj.text;
+              }} else if (Array.isArray(bodyObj)) {{
+                rawText = bodyObj.map(m => typeof m === 'string' ? m : String(m?.content || '')).join('\\n');
+              }} else if (Array.isArray(bodyObj.messages)) {{
+                rawText = bodyObj.messages.map(m => String(m?.content || '')).join('\\n');
+              }}
+            }} catch (_) {{}}
+            const cjkCount = (rawText.match(/[\\u4e00-\\u9fff\\u3040-\\u30ff\\uac00-\\ud7af]/g) || []).length;
+            const otherLen = Math.max(0, rawText.length - cjkCount);
+            const estCount = Math.max(0, Math.ceil(cjkCount * 0.72 + otherLen / 3.8));
+            return Promise.resolve(new Response(JSON.stringify({{ ids: [], count: estCount }}), {{
+              status: 200,
+              headers: {{ 'Content-Type': 'application/json' }},
+            }}));
           }}
           if (
             cleanPathOnly === '/api/chats/save' ||
@@ -6167,6 +6364,41 @@ def _render_sandbox_host_html(
       if (txt.includes('效果统计')) setTimeout(() => refreshLiteServerStats(), 80);
     }});
 
+    // 捕获沙盒内第三方脚本运行时报错并轻量限流上报到插件运行日志，杜绝静默白屏无法排查
+    let _runtimeErrCount = 0;
+    let _runtimeErrResetAt = Date.now();
+    const _seenRuntimeErrs = new Set();
+    function _reportSandboxRuntimeError(kind, msg) {{
+      try {{
+        const text = String(msg || '').trim();
+        if (!text || text.includes('ResizeObserver loop')) return;
+        const now = Date.now();
+        if (now - _runtimeErrResetAt > 15000) {{
+          _runtimeErrCount = 0;
+          _runtimeErrResetAt = now;
+        }}
+        const sig = kind + ':' + text.slice(0, 120);
+        if (_runtimeErrCount >= 3 || _seenRuntimeErrs.has(sig)) return;
+        _runtimeErrCount += 1;
+        _seenRuntimeErrs.add(sig);
+        persistState({{
+          logMessage: '[' + kind + '] ' + text.slice(0, 260),
+          logLevel: 'error',
+          logStage: 'runtime_error',
+        }}).catch(() => {{}});
+      }} catch (_) {{}}
+    }}
+    window.addEventListener('error', (ev) => {{
+      const detail = (ev && (ev.message || (ev.error && ev.error.message))) || '脚本执行异常';
+      const loc = ev && ev.filename ? (' @ ' + String(ev.filename).split('/').pop() + ':' + (ev.lineno || 0)) : '';
+      _reportSandboxRuntimeError('JS错误', detail + loc);
+    }});
+    window.addEventListener('unhandledrejection', (ev) => {{
+      const r = ev ? ev.reason : '';
+      const detail = (r && r.message) ? r.message : String(r || '未处理的异步异常');
+      _reportSandboxRuntimeError('Promise异常', detail);
+    }});
+
     window.addEventListener('load', () => {{
       eventSource.emit(event_types.SETTINGS_LOADED, extension_settings);
       eventSource.emit(event_types.APP_READY);
@@ -6226,9 +6458,44 @@ export const callPopup = rt.stContext.callGenericPopup;
 export const getSlideToggleOptions = () => ({ duration: 150 });
 export const setActiveCharacter = () => {};
 export const setActiveGroup = () => {};
-export const getStatus = () => 'online';
+export const getStatus = () => rt.stContext.onlineStatus || 'online';
+export const getThumbnailUrl = (_type, file) => String(file || '');
+export const getCharacterCardFields = () => {
+  const ch = (rt.stContext.characters && rt.stContext.characters[0]) || {};
+  return {
+    description: ch.description || '',
+    personality: ch.personality || '',
+    scenario: ch.scenario || '',
+    persona: '',
+    mesExamples: ch.mes_example || '',
+    system: '',
+    jailbreak: '',
+    version: '1.0',
+  };
+};
+export const getChatTranscript = () => (rt.stContext.chat || []).map(m => `${m.name || ''}: ${m.mes || ''}`).join('\n');
+export const appendMediaToMessage = () => {};
+export const hideChatMessageRange = async () => {};
+export const is_group_generating = false;
+export const selected_group = null;
 export const token = '';
 export default rt.stContext;
+"""
+
+_VIRTUAL_TOKENIZERS_JS = """function _estimateTokens(text) {
+  const raw = String(text || '');
+  if (!raw) return 0;
+  const cjk = (raw.match(/[\\u4e00-\\u9fff\\u3040-\\u30ff\\uac00-\\ud7af]/g) || []).length;
+  const other = Math.max(0, raw.length - cjk);
+  return Math.max(1, Math.ceil(cjk * 0.72 + other / 3.8));
+}
+export const tokenizers = { NONE: 0, GPT3: 1, CLASSIC: 2, LLAMA: 3, NERD: 4, NERD2: 5, BEST_MATCH: 99 };
+export const getTokenCount = (str) => _estimateTokens(str);
+export const getTokenCountAsync = async (str) => _estimateTokens(str);
+export const countTokens = (str) => _estimateTokens(str);
+export const encode = (str) => new Array(_estimateTokens(str)).fill(0);
+export const decode = () => '';
+export default { tokenizers, getTokenCount, getTokenCountAsync, countTokens, encode, decode };
 """
 
 _VIRTUAL_EXTENSIONS_JS = """const rt = window.__MOYU_ST_RUNTIME__;
@@ -6492,6 +6759,36 @@ def serve_sandbox_virtual_lib(
     if "purify" in low:
         return Response(
             content="const DP = window.DOMPurify || { sanitize: (h) => String(h || '') }; export default DP; export const sanitize = DP.sanitize;\n",
+            media_type="application/javascript; charset=utf-8",
+            headers={"Cache-Control": "no-store"},
+        )
+    if "marked" in low:
+        return Response(
+            content="const mk = window.marked || { parse: (s) => String(s || ''), parseInline: (s) => String(s || ''), setOptions: () => {} }; export default mk; export const marked = mk; export const parse = mk.parse;\n",
+            media_type="application/javascript; charset=utf-8",
+            headers={"Cache-Control": "no-store"},
+        )
+    if "jquery" in low:
+        return Response(
+            content="const jq = window.jQuery || window.$; export default jq; export const jQuery = jq;\n",
+            media_type="application/javascript; charset=utf-8",
+            headers={"Cache-Control": "no-store"},
+        )
+    if "yaml" in low:
+        return Response(
+            content="const y = window.jsyaml || window.YAML || { load: (s) => { try { return JSON.parse(s); } catch (_) { return {}; } }, dump: (o) => JSON.stringify(o, null, 2) }; export default y; export const load = y.load; export const dump = y.dump; export const parse = y.load; export const stringify = y.dump;\n",
+            media_type="application/javascript; charset=utf-8",
+            headers={"Cache-Control": "no-store"},
+        )
+    if "fuse" in low:
+        return Response(
+            content="export default class Fuse { constructor(list = []) { this._list = Array.isArray(list) ? list : []; } search(q) { const s = String(q || '').toLowerCase(); return this._list.filter(x => JSON.stringify(x).toLowerCase().includes(s)).map((item, refIndex) => ({ item, refIndex, score: 0 })); } }\n",
+            media_type="application/javascript; charset=utf-8",
+            headers={"Cache-Control": "no-store"},
+        )
+    if "moment" in low:
+        return Response(
+            content="const m = (d) => ({ format: () => new Date(d || Date.now()).toLocaleString(), valueOf: () => new Date(d || Date.now()).getTime(), toISOString: () => new Date(d || Date.now()).toISOString() }); export default m;\n",
             media_type="application/javascript; charset=utf-8",
             headers={"Cache-Control": "no-store"},
         )
@@ -7078,22 +7375,23 @@ async def sandbox_generate_raw(
                 detail="当前酒馆主连接尚未配置可用的云端模型或 API Key，请先在「模型与语音」中启用官方模型或填写自定义接口；若你使用桌面端本机订阅，请确认本机订阅已连接。",
             )
 
-        temperature_raw = req.temperature if req.temperature is not None else 0.7
-        temperature = max(0.0, min(2.0, float(temperature_raw)))
-        max_tokens_raw = (
-            req.maxTokens
-            or req.max_tokens
-            or req.responseLength
-            or req.response_length
+        temperature_parsed = _coerce_opt_float(req.temperature)
+        temperature = max(0.0, min(2.0, temperature_parsed if temperature_parsed is not None else 0.7))
+        max_tokens_parsed = (
+            _coerce_opt_int(req.maxTokens)
+            or _coerce_opt_int(req.max_tokens)
+            or _coerce_opt_int(req.responseLength)
+            or _coerce_opt_int(req.response_length)
             or 2048
         )
-        max_tokens = max(64, min(65536, int(max_tokens_raw)))
+        max_tokens = max(64, min(65536, max_tokens_parsed))
         sampling: Dict[str, Any] = {"max_tokens": max_tokens}
-        top_p_raw = req.topP if req.topP is not None else req.top_p
-        if top_p_raw is not None:
-            top_p = float(top_p_raw)
-            if 0.0 < top_p < 1.0:
-                sampling["top_p"] = top_p
+        top_p_parsed = _coerce_opt_float(req.topP)
+        if top_p_parsed is None:
+            top_p_parsed = _coerce_opt_float(req.top_p)
+        if top_p_parsed is not None:
+            if 0.0 < top_p_parsed < 1.0:
+                sampling["top_p"] = top_p_parsed
         if req.prefill and str(req.prefill).strip():
             sampling["assistant_prefill"] = str(req.prefill).strip()
 
@@ -7135,14 +7433,26 @@ async def sandbox_generate_raw(
                 if delta:
                     chunks.append(delta)
 
+    def _is_transient_upstream_err(exc: Exception) -> bool:
+        if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
+            return exc.response.status_code in (429, 502, 503, 504, 520, 522, 524, 529)
+        if isinstance(exc, (httpx.RemoteProtocolError, httpx.ReadError, httpx.ConnectError)):
+            return True
+        low = str(exc).lower()
+        return any(k in low for k in ("429", "502", "503", "529", "overloaded", "at capacity"))
+
     active_target = model_snapshot
     try:
         try:
             await _run_upstream(active_target)
-        except Exception:
+        except Exception as first_exc:
             if not chunks and active_target is not None and active_target.has_fallback:
                 usage_out.clear()
                 active_target = active_target.to_fallback_snapshot()
+                await _run_upstream(active_target)
+            elif not chunks and _is_transient_upstream_err(first_exc):
+                usage_out.clear()
+                await asyncio.sleep(0.8)
                 await _run_upstream(active_target)
             else:
                 raise
@@ -7153,7 +7463,7 @@ async def sandbox_generate_raw(
                     release_hold(rel_db, user_id, request_id, record=True)
                     rel_db.commit()
             await asyncio.to_thread(_release_on_err)
-        err_text = str(exc).strip() or exc.__class__.__name__
+        err_text = _format_sandbox_llm_error(exc)
         def _log_err() -> None:
             with SessionLocal() as log_db:
                 plg = log_db.get(UserPlugin, plugin_id)
@@ -7179,6 +7489,18 @@ async def sandbox_generate_raw(
         raise HTTPException(
             status_code=400,
             detail="当前酒馆主连接尚未配置真实 API Key，无法执行插件主连接生成。",
+        )
+
+    if not raw_text.strip():
+        if held:
+            def _release_empty() -> None:
+                with SessionLocal() as rel_db:
+                    release_hold(rel_db, user_id, request_id, record=True)
+                    rel_db.commit()
+            await asyncio.to_thread(_release_empty)
+        raise HTTPException(
+            status_code=502,
+            detail="酒馆主连接返回了空内容（可能是模型触发过滤或上游超时），请重试或切换模型。",
         )
 
     final_content = _strip_thinking_tags(raw_text) if req.stripThinking else raw_text
@@ -7325,7 +7647,7 @@ def serve_sandbox_scripts_and_assets(
         if base_dir is None:
             raise HTTPException(status_code=404, detail="插件目录不存在")
         target = (base_dir / rel_file).resolve()
-        if not str(target).startswith(str(base_dir.resolve())) or not target.is_file():
+        if not target.is_relative_to(base_dir.resolve()) or not target.is_file():
             raise HTTPException(status_code=404, detail="插件资源不存在")
         stat = target.stat()
         etag = f'W/"{plugin.id}-{stat.st_size}-{int(stat.st_mtime_ns)}"'
@@ -7378,9 +7700,11 @@ def serve_sandbox_scripts_and_assets(
         "extensions.js": _VIRTUAL_EXTENSIONS_JS,
         "openai.js": _VIRTUAL_OPENAI_JS,
         "preset-manager.js": _VIRTUAL_PRESET_MANAGER_JS,
+        "PresetManager.js": _VIRTUAL_PRESET_MANAGER_JS,
         "popup.js": _VIRTUAL_POPUP_JS,
         "utils.js": _VIRTUAL_UTILS_JS,
         "macros.js": _VIRTUAL_MACROS_JS,
+        "tokenizers.js": _VIRTUAL_TOKENIZERS_JS,
         "slash-commands.js": _VIRTUAL_SLASH_COMMANDS_JS,
         "slash-commands/SlashCommandParser.js": _VIRTUAL_SLASH_COMMANDS_JS,
         "slash-commands/SlashCommand.js": _VIRTUAL_SLASH_COMMANDS_JS,
@@ -7397,10 +7721,23 @@ def serve_sandbox_scripts_and_assets(
         "regex/engine.js": _VIRTUAL_REGEX_ENGINE_JS,
         "extensions/shared.js": _VIRTUAL_CONNECTION_MANAGER_JS,
         "extensions/connection-manager/index.js": _VIRTUAL_CONNECTION_MANAGER_JS,
+        "extensions/quick-reply/index.js": _VIRTUAL_EMPTY_JS,
+        "extensions/memory/index.js": _VIRTUAL_EMPTY_JS,
+        "extensions/vectors/index.js": _VIRTUAL_EMPTY_JS,
+        "extensions/expressions/index.js": _VIRTUAL_EMPTY_JS,
+        "extensions/translate/index.js": _VIRTUAL_EMPTY_JS,
+        "extensions/tts/index.js": _VIRTUAL_EMPTY_JS,
         "constants.js": _VIRTUAL_EMPTY_JS,
         "st-echo.js": _VIRTUAL_EMPTY_JS,
         "custom-request.js": _VIRTUAL_CONNECTION_MANAGER_JS,
         "textgen-settings.js": _VIRTUAL_EMPTY_JS,
+        "textgen-models.js": _VIRTUAL_EMPTY_JS,
+        "kai-settings.js": _VIRTUAL_EMPTY_JS,
+        "instruct-mode.js": _VIRTUAL_EMPTY_JS,
+        "sysprompt.js": _VIRTUAL_EMPTY_JS,
+        "context-template.js": _VIRTUAL_EMPTY_JS,
+        "authors-note.js": _VIRTUAL_EMPTY_JS,
+        "bookmarks.js": _VIRTUAL_EMPTY_JS,
         "power-user.js": _VIRTUAL_EMPTY_JS,
         "chats.js": _VIRTUAL_SCRIPT_JS,
         "characters.js": _VIRTUAL_SCRIPT_JS,

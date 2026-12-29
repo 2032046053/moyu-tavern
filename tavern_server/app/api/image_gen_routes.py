@@ -110,7 +110,7 @@ class DraftImagePromptRequest(BaseModel):
     characterId: str = ""
     # 允许旧版客户端或长剧情携带较长原文，由服务端剥离预设思维链/选项/状态栏后安全裁剪
     sceneText: str = Field(default="", max_length=40000)
-    extraInstruction: str = Field(default="", max_length=320)
+    extraInstruction: str = Field(default="", max_length=800)
     referencePortraitUrl: str = Field(default="", max_length=1024)
     usePortraitReference: Optional[bool] = None
     forceRedraft: bool = False
@@ -121,10 +121,10 @@ class GenerateStoryImageRequest(BaseModel):
     chatId: str = ""
     messageId: str = ""
     characterId: str = ""
-    prompt: str = Field(default="", max_length=2000)
-    negativePrompt: str = Field(default="", max_length=600)
+    prompt: str = Field(default="", max_length=6000)
+    negativePrompt: str = Field(default="", max_length=1500)
     sceneText: str = Field(default="", max_length=40000)
-    extraInstruction: str = Field(default="", max_length=320)
+    extraInstruction: str = Field(default="", max_length=800)
     size: str = Field(default="", max_length=32)
     channelMode: str = ""  # 可选临时覆盖 official | custom
     officialImageModelId: str = ""
@@ -136,8 +136,8 @@ class GenerateStoryImageRequest(BaseModel):
 class QueryImageGenModelsRequest(BaseModel):
     target: str = Field(default="image", max_length=16)  # image | writer
     provider: str = Field(default="openai", max_length=32)  # openai | chat_image | sd_webui
-    baseUrl: str = Field(default="", max_length=256)
-    apiKey: str = Field(default="", max_length=256)
+    baseUrl: str = Field(default="", max_length=512)
+    apiKey: str = Field(default="", max_length=1024)
 
 
 @router.post("/models/query")
@@ -612,9 +612,10 @@ def _prepare_image_gen_job(
         price_per_image = round(max(0.0, float(official_model.price_per_image or 0.0) * discount), 4)
 
         if price_per_image > 0:
-            limit_err = check_user_daily_spend_limit(db, current_user)
-            if limit_err:
-                raise HTTPException(status_code=403, detail=limit_err)
+            try:
+                check_user_daily_spend_limit(db, current_user, charge=price_per_image)
+            except ValueError as exc:
+                raise HTTPException(status_code=403, detail=str(exc))
             if float(current_user.wallet_balance or 0.0) < price_per_image:
                 raise HTTPException(
                     status_code=402,

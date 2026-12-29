@@ -72,7 +72,25 @@ def _normalize_base_url(raw_url: str) -> Tuple[str, str, str]:
         origin + path if (is_claude_messages and host_lower != "api.anthropic.com") else ""
     )
 
-    for suffix in ("/chat/completions", "/completions", "/responses", "/messages", "/models"):
+    path = re.sub(
+        r"/models/[^/?#]+:(?:generateContent|streamGenerateContent|predict|predictLongRunning)$",
+        "",
+        path,
+        flags=re.IGNORECASE,
+    ).rstrip("/")
+    path_lower = path.lower()
+    for suffix in (
+        "/images/generations",
+        "/images/edits",
+        "/images/variations",
+        "/chat/completions",
+        "/completions",
+        "/responses",
+        "/messages",
+        "/models",
+        "/sdapi/v1/txt2img",
+        "/sdapi/v1/sd-models",
+    ):
         if path_lower.endswith(suffix):
             path = path[: -len(suffix)].rstrip("/")
             path_lower = path.lower()
