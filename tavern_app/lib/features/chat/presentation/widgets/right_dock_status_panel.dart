@@ -378,9 +378,24 @@ class _RightDockStatusPanelState extends ConsumerState<RightDockStatusPanel> {
       <String, PluginSandboxController>{};
   _DockOverlayMode _overlayMode = _DockOverlayMode.none;
   int _arcadiaRefreshNonce = 0;
+  String? _arcadiaPreferredTab;
 
   bool get _showTaskHall => _overlayMode == _DockOverlayMode.taskHall;
   bool get _showArcadia => _overlayMode == _DockOverlayMode.arcadia;
+
+  void _onTaskAcceptedToArcadia() {
+    if (!mounted) return;
+    setState(() {
+      _arcadiaPreferredTab = 'quests';
+      _arcadiaRefreshNonce += 1;
+      _overlayMode = _DockOverlayMode.arcadia;
+    });
+    unawaited(
+      ref
+          .read(chatSessionProvider(widget.characterId).notifier)
+          .refreshRemoteSession(),
+    );
+  }
 
   bool get _isWidgetTest =>
       WidgetsBinding.instance.runtimeType.toString().contains('TestWidgets');
@@ -586,6 +601,7 @@ class _RightDockStatusPanelState extends ConsumerState<RightDockStatusPanel> {
           onApplyToStatusSandbox: _applyTaskHallItemToStatus,
           onWorldbookImported: () =>
               unawaited(ref.read(chatSessionProvider(widget.characterId).notifier).refreshRemoteSession()),
+          onAcceptedToArcadia: _onTaskAcceptedToArcadia,
         ),
       );
       return;
@@ -1034,6 +1050,7 @@ class _RightDockStatusPanelState extends ConsumerState<RightDockStatusPanel> {
                         onApplyToStatusSandbox: _applyTaskHallItemToStatus,
                         onWorldbookImported: () =>
                             unawaited(chatCtrl.refreshRemoteSession()),
+                        onAcceptedToArcadia: _onTaskAcceptedToArcadia,
                       ),
                     if (_showArcadia)
                       ArcadiaTerminalView(
@@ -1041,6 +1058,7 @@ class _RightDockStatusPanelState extends ConsumerState<RightDockStatusPanel> {
                         accentColor: widget.accentColor,
                         compact: true,
                         refreshNonce: _arcadiaRefreshNonce,
+                        initialTab: _arcadiaPreferredTab,
                         onStateChanged: () =>
                             unawaited(chatCtrl.refreshRemoteSession()),
                       ),

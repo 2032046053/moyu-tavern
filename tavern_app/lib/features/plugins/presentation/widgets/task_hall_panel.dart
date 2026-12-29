@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../../../../core/network/tavern_api_client.dart';
 import '../../../../core/theme/tavern_theme.dart';
+import '../../../arcadia/presentation/widgets/arcadia_task_hall_bridge_dialog.dart';
 
 /// 任务大厅单条任务模型（统一兼容任务规则 rule 与详细任务 detail）
 @immutable
@@ -128,6 +129,7 @@ class TaskHallPanel extends StatefulWidget {
     this.hasTargetStatusSandbox = false,
     this.onApplyToStatusSandbox,
     this.onWorldbookImported,
+    this.onAcceptedToArcadia,
     this.loaderOverride,
     this.importerOverride,
   });
@@ -138,6 +140,7 @@ class TaskHallPanel extends StatefulWidget {
   final bool hasTargetStatusSandbox;
   final ValueChanged<TaskHallItem>? onApplyToStatusSandbox;
   final VoidCallback? onWorldbookImported;
+  final VoidCallback? onAcceptedToArcadia;
   final TaskHallLoader? loaderOverride;
   final TaskHallWorldbookImporter? importerOverride;
 
@@ -259,6 +262,28 @@ class _TaskHallPanelState extends State<TaskHallPanel> {
     } else {
       _showSnack('已复制《${item.title}》，可直接粘贴到状态栏任务补充要求');
     }
+  }
+
+  Future<void> _acceptToArcadia(TaskHallItem item) async {
+    if (widget.characterId.trim().isEmpty) {
+      _showSnack('请先进入一个角色对话后再接取任务到阿卡狄亚终端', isError: true);
+      return;
+    }
+    final res = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (_) => ArcadiaAcceptTaskHallDialog(
+        characterId: widget.characterId,
+        taskId: item.id,
+        title: item.title,
+        category: item.category,
+        kind: item.kind,
+        content: item.content,
+        accentColor: widget.accentColor,
+      ),
+    );
+    if (!mounted || res == null) return;
+    widget.onAcceptedToArcadia?.call();
+    _showSnack('已接取《${item.title}》到阿卡狄亚终端，完成结算将自动修改人物属性！');
   }
 
   Future<void> _importWorldbook(TaskHallItem item) async {
@@ -402,6 +427,14 @@ class _TaskHallPanelState extends State<TaskHallPanel> {
                 },
                 icon: const Icon(Icons.menu_book_rounded, size: 15),
                 label: const Text('导入世界书'),
+              ),
+              FilledButton.tonalIcon(
+                onPressed: () async {
+                  Navigator.of(ctx).pop();
+                  await _acceptToArcadia(item);
+                },
+                icon: const Icon(Icons.explore_outlined, size: 15),
+                label: const Text('接取到阿卡狄亚'),
               ),
               FilledButton.icon(
                 style: FilledButton.styleFrom(
@@ -725,6 +758,8 @@ class _TaskHallPanelState extends State<TaskHallPanel> {
                                   widget.hasTargetStatusSandbox,
                               onPreview: () => _openDetailDialog(item),
                               onCopy: () => unawaited(_copyTask(item)),
+                              onAcceptToArcadia: () =>
+                                  unawaited(_acceptToArcadia(item)),
                               onApplyStatus: () =>
                                   unawaited(_applyToStatus(item)),
                               onImportWorldbook: () =>
@@ -798,6 +833,7 @@ Future<void> showTaskHallDialog(
   required bool hasTargetStatusSandbox,
   ValueChanged<TaskHallItem>? onApplyToStatusSandbox,
   VoidCallback? onWorldbookImported,
+  VoidCallback? onAcceptedToArcadia,
 }) {
   final tokens = context.tavernTokens;
   return showDialog<void>(
@@ -861,6 +897,10 @@ Future<void> showTaskHallDialog(
                     onApplyToStatusSandbox?.call(item);
                   },
                   onWorldbookImported: onWorldbookImported,
+                  onAcceptedToArcadia: () {
+                    Navigator.of(ctx).pop();
+                    onAcceptedToArcadia?.call();
+                  },
                 ),
               ),
             ],
@@ -1018,6 +1058,7 @@ class _TaskHallCard extends StatelessWidget {
     required this.hasTargetStatusSandbox,
     required this.onPreview,
     required this.onCopy,
+    required this.onAcceptToArcadia,
     required this.onApplyStatus,
     required this.onImportWorldbook,
   });
@@ -1028,6 +1069,7 @@ class _TaskHallCard extends StatelessWidget {
   final bool hasTargetStatusSandbox;
   final VoidCallback onPreview;
   final VoidCallback onCopy;
+  final VoidCallback onAcceptToArcadia;
   final VoidCallback onApplyStatus;
   final VoidCallback onImportWorldbook;
 
@@ -1107,10 +1149,18 @@ class _TaskHallCard extends StatelessWidget {
                   runSpacing: 6,
                   children: [
                     _MiniActionBtn(
+                      key: Key('task_hall_arcadia_${item.id}'),
+                      icon: Icons.explore_outlined,
+                      label: '接取到阿卡狄亚',
+                      primary: true,
+                      accentColor: const Color(0xFFF472B6),
+                      onTap: onAcceptToArcadia,
+                    ),
+                    _MiniActionBtn(
                       key: Key('task_hall_apply_${item.id}'),
                       icon: Icons.bolt_rounded,
                       label: hasTargetStatusSandbox ? '填入状态栏' : '复制应用',
-                      primary: true,
+                      primary: false,
                       accentColor: accentColor,
                       onTap: onApplyStatus,
                     ),

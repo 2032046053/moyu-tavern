@@ -724,6 +724,8 @@ class ArcadiaUserAccount(Base):
     chat_messages_count: Mapped[int] = mapped_column(Integer, default=0)
     external_server_url: Mapped[str] = mapped_column(String(512), default="")
     external_token: Mapped[str] = mapped_column(String(512), default="")
+    external_username: Mapped[str] = mapped_column(String(80), default="")
+    external_profile_json: Mapped[str] = mapped_column(Text, default="{}")
     last_chat_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     last_active_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

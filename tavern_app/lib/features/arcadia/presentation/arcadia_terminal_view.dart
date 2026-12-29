@@ -8,6 +8,10 @@ import 'package:flutter/services.dart';
 import '../../../core/network/tavern_api_client.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../domain/arcadia_models.dart';
+import 'widgets/arcadia_character_detail_panel.dart';
+import 'widgets/arcadia_external_login_dialog.dart';
+import 'widgets/arcadia_task_hall_bridge_dialog.dart';
+import 'widgets/arcadia_world_full_panel.dart';
 
 typedef ArcadiaBootstrapLoader = Future<Map<String, dynamic>> Function(
   String characterId,
@@ -25,6 +29,7 @@ class ArcadiaTerminalView extends StatefulWidget {
     required this.accentColor,
     this.compact = false,
     this.refreshNonce = 0,
+    this.initialTab,
     this.onClose,
     this.onStateChanged,
     this.bootstrapLoaderOverride,
@@ -35,6 +40,8 @@ class ArcadiaTerminalView extends StatefulWidget {
   final bool compact;
   /// 外部大窗修改或关闭后递增该值，停靠栏内副本将自动静默刷新保持同步
   final int refreshNonce;
+  /// 可选初始页签（如从任务大厅一键接取后直接跳转至 quests）
+  final String? initialTab;
   /// 当作为弹窗呈现时，由顶栏右侧自然排布关闭按钮（避免外层 Stack 叠盖同步按钮）
   final VoidCallback? onClose;
   final VoidCallback? onStateChanged;
@@ -59,9 +66,16 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
   bool _loading = true;
   bool _saving = false;
   bool _syncingUpstream = false;
+  bool _syncingDb = false;
   bool _sessionUnavailable = false;
   String? _error;
   int _bootstrapReqSeq = 0;
+
+  // 网络模式：auto（连上原服自动走原服，否则本地）| external（强制原插件服）| local（墨屿本地服）
+  String _networkSourcePref = 'auto';
+  String _lastNetworkSource = 'local';
+  String? _networkAuthHint;
+  final Set<String> _expandedQuestRuleIds = <String>{};
 
   ArcadiaUpstreamInfo _upstream = const ArcadiaUpstreamInfo();
   ArcadiaCreatorProfile _profile = const ArcadiaCreatorProfile();
@@ -151,12 +165,21 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
   @override
   void initState() {
     super.initState();
+    if (widget.initialTab != null &&
+        _tabs.any((t) => t.$1 == widget.initialTab)) {
+      _activeTab = widget.initialTab!;
+    }
     unawaited(_bootstrap(syncUpstream: false));
   }
 
   @override
   void didUpdateWidget(covariant ArcadiaTerminalView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.initialTab != null &&
+        widget.initialTab != oldWidget.initialTab &&
+        _tabs.any((t) => t.$1 == widget.initialTab)) {
+      _activeTab = widget.initialTab!;
+    }
     if (oldWidget.characterId != widget.characterId) {
       _selectedItemId = null;
       _itemCategoryFilter = '全部';
@@ -297,6 +320,17 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
         _loading = false;
         _syncingUpstream = false;
       });
+      if (widget.bootstrapLoaderOverride == null) {
+        if (_activeTab == 'network') {
+          if (_networkSubTab == 'channel') {
+            unawaited(_loadChannelMessages());
+          } else if (_networkSubTab == 'workshop' || _networkSubTab == 'mine') {
+            unawaited(_loadWorkshop(mineOnly: _networkSubTab == 'mine'));
+          }
+        } else if (_activeTab == 'archive') {
+          unawaited(_loadArchive());
+        }
+      }
       if (syncUpstream) {
         _snack(
           upstream.syncError.isNotEmpty
@@ -357,20 +391,140 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
     }
   }
 
+  String get _effectiveNetworkSource {
+    if (_networkSourcePref == 'local') return 'local';
+    if (_networkSourcePref == 'external') return 'external';
+    return _profile.externalConnected ? 'external' : 'local';
+  }
+
+  int get _activeNetworkPoints =>
+      _effectiveNetworkSource == 'external' && _profile.externalConnected
+          ? _profile.externalPoints
+          : _profile.points;
+
+  Future<void> _syncFromDatabase() async {
+    if (widget.bootstrapLoaderOverride != null) {
+      _snack('当前处于离线预览模式');
+      return;
+    }
+    if (!_hasBoundCharacter) {
+      _snack('请先在角色聊天会话中打开阿卡狄亚终端后再拉取数据库', isError: true);
+      return;
+    }
+    if (_syncingDb) return;
+    setState(() => _syncingDb = true);
+    try {
+      final res = await TavernApiClient.instance.postJson(
+        '/api/arcadia/session/${Uri.encodeComponent(widget.characterId.trim())}/sync-from-db?forceRefresh=true',
+        const <String, dynamic>{},
+      );
+      if (!mounted) return;
+      if (res['state'] is Map) {
+        final nextState = ArcadiaSessionState.fromJson(
+          Map<String, dynamic>.from(res['state'] as Map),
+        );
+        setState(() => _state = nextState);
+        _syncWorldControllers(nextState.world);
+        widget.onStateChanged?.call();
+      }
+      final stats = res['stats'] is Map
+          ? Map<String, dynamic>.from(res['stats'] as Map)
+          : const <String, dynamic>{};
+      final charsCount = stats['charactersTotal'] ?? _state.characters.length;
+      final locsCount = stats['locationsTotal'] ?? _state.world.locations.length;
+      final wbEntries = stats['worldbookEntriesTotal'] ??
+          _state.world.coverage.worldbookEntriesTotal;
+      final removed = (stats['removedCardTitleCharacters'] as num?)?.toInt() ?? 0;
+      _snack(
+        '已同步：人物 $charsCount 位，世界书 $wbEntries 条，地点 $locsCount 处'
+        '${removed > 0 ? '（已自动清理 $removed 条误识别卡名）' : ''}',
+      );
+    } catch (e) {
+      _snack('从数据库拉取失败：$e', isError: true);
+    } finally {
+      if (mounted) setState(() => _syncingDb = false);
+    }
+  }
+
+  Future<void> _openExternalLoginDialog() async {
+    final updated = await showDialog<ArcadiaCreatorProfile>(
+      context: context,
+      builder: (_) => ArcadiaExternalLoginDialog(
+        initialServerUrl: _profile.externalServerUrl,
+        initialUsername: _profile.externalUsername,
+        roseColor: _rose,
+      ),
+    );
+    if (!mounted || updated == null) return;
+    setState(() {
+      _profile = updated;
+      _extServerUrlCtrl.text = updated.externalServerUrl;
+      _networkSourcePref = 'external';
+      _networkAuthHint = null;
+    });
+    _snack('已成功登录原插件服务器（${updated.externalUsername}），正在同步频道与兑换中心…');
+    if (_networkSubTab == 'channel') {
+      unawaited(_loadChannelMessages());
+    } else if (_networkSubTab == 'workshop' || _networkSubTab == 'mine') {
+      unawaited(_loadWorkshop(mineOnly: _networkSubTab == 'mine'));
+    }
+  }
+
+  Future<void> _logoutExternalServer() async {
+    try {
+      final res = await TavernApiClient.instance.postJson(
+        '/api/arcadia/external/logout',
+        const <String, dynamic>{},
+      );
+      if (!mounted) return;
+      setState(() {
+        if (res['profile'] is Map) {
+          _profile = ArcadiaCreatorProfile.fromJson(
+            Map<String, dynamic>.from(res['profile'] as Map),
+          );
+        } else {
+          _profile = _profile.copyWith(
+            hasExternalToken: false,
+            externalConnected: false,
+            externalUsername: '',
+            externalPoints: 0,
+          );
+        }
+        _networkSourcePref = 'local';
+        _networkAuthHint = null;
+      });
+      _snack('已退出原插件服务器登录，已切换回墨屿本地服');
+      if (_networkSubTab == 'channel') {
+        unawaited(_loadChannelMessages());
+      } else if (_networkSubTab == 'workshop' || _networkSubTab == 'mine') {
+        unawaited(_loadWorkshop(mineOnly: _networkSubTab == 'mine'));
+      }
+    } catch (e) {
+      _snack('退出登录失败：$e', isError: true);
+    }
+  }
+
   Future<void> _loadChannelMessages() async {
     if (widget.bootstrapLoaderOverride != null) return;
     final seq = ++_channelReqSeq;
-    setState(() => _loadingChannel = true);
+    final src = _effectiveNetworkSource;
+    setState(() {
+      _loadingChannel = true;
+      _networkAuthHint = null;
+    });
     try {
-      final res =
-          await TavernApiClient.instance.getJson('/api/arcadia/channel/messages');
+      final res = await TavernApiClient.instance.getJson(
+        '/api/arcadia/channel/messages?source=${Uri.encodeQueryComponent(src)}',
+      );
       if (!mounted || seq != _channelReqSeq) return;
       final raw = res['messages'] as List<dynamic>? ?? const [];
       final pts = (res['points'] as num?)?.toInt();
+      final resSrc = (res['source'] ?? src).toString();
       final annMap = res['announcement'] is Map
           ? Map<String, dynamic>.from(res['announcement'] as Map)
           : null;
       setState(() {
+        _lastNetworkSource = resSrc;
         _channelMessages = raw
             .whereType<Map>()
             .map(
@@ -380,7 +534,9 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
             )
             .toList();
         if (pts != null) {
-          _profile = _profile.copyWith(points: pts);
+          _profile = resSrc == 'external'
+              ? _profile.copyWith(externalPoints: pts)
+              : _profile.copyWith(points: pts);
         }
         if (annMap != null) {
           _upstream = _upstream.copyWith(
@@ -392,7 +548,14 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
       _scrollChannelToBottom();
     } catch (e) {
       if (!mounted || seq != _channelReqSeq) return;
-      setState(() => _loadingChannel = false);
+      final errText = e.toString();
+      setState(() {
+        _loadingChannel = false;
+        if (src == 'external' &&
+            (errText.contains('401') || errText.contains('登录'))) {
+          _networkAuthHint = '原插件服务器登录已失效或未登录，请点击上方「登录原插件服务器」重新验证。';
+        }
+      });
       _snack('刷新万界频道失败：$e', isError: true);
     }
   }
@@ -400,6 +563,7 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
   Future<void> _sendChannelMessage() async {
     final text = _channelInputCtrl.text.trim();
     if (text.isEmpty || _sendingChannel) return;
+    final src = _effectiveNetworkSource;
     setState(() => _sendingChannel = true);
     try {
       final res = await TavernApiClient.instance.postJson(
@@ -409,6 +573,7 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
           'displayName': _channelNameCtrl.text.trim(),
           'worldLabel': _channelWorldCtrl.text.trim(),
           'content': text,
+          'source': src,
         },
       );
       if (!mounted) return;
@@ -440,9 +605,14 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
   Future<void> _loadWorkshop({bool mineOnly = false}) async {
     if (widget.bootstrapLoaderOverride != null) return;
     final seq = ++_workshopReqSeq;
-    setState(() => _loadingWorkshop = true);
+    final src = _effectiveNetworkSource;
+    setState(() {
+      _loadingWorkshop = true;
+      _networkAuthHint = null;
+    });
     try {
       final params = <String>[
+        'source=${Uri.encodeQueryComponent(src)}',
         'scope=${Uri.encodeQueryComponent(_workshopScope)}',
         if (_workshopCat != '全部')
           'productCategory=${Uri.encodeQueryComponent(_workshopCat)}',
@@ -457,19 +627,30 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
       if (!mounted || seq != _workshopReqSeq) return;
       final raw = res['items'] as List<dynamic>? ?? const [];
       final pts = (res['points'] as num?)?.toInt();
+      final resSrc = (res['source'] ?? src).toString();
       setState(() {
+        _lastNetworkSource = resSrc;
         _workshopItems = raw
             .whereType<Map>()
             .map((e) => ArcadiaWorkshopItem.fromJson(Map<String, dynamic>.from(e)))
             .toList();
         if (pts != null) {
-          _profile = _profile.copyWith(points: pts);
+          _profile = resSrc == 'external'
+              ? _profile.copyWith(externalPoints: pts)
+              : _profile.copyWith(points: pts);
         }
         _loadingWorkshop = false;
       });
     } catch (e) {
       if (!mounted || seq != _workshopReqSeq) return;
-      setState(() => _loadingWorkshop = false);
+      final errText = e.toString();
+      setState(() {
+        _loadingWorkshop = false;
+        if (src == 'external' &&
+            (errText.contains('401') || errText.contains('登录'))) {
+          _networkAuthHint = '原插件服务器登录已失效或未登录，请点击上方「登录原插件服务器」重新验证。';
+        }
+      });
       _snack('加载工坊目录失败：$e', isError: true);
     }
   }
@@ -1958,81 +2139,209 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
     Color borderCol,
   ) {
     final tokens = context.tavernTokens;
+    final usingExternal = _effectiveNetworkSource == 'external';
+    final extHost = Uri.tryParse(_profile.externalServerUrl)?.host ?? '';
     return Column(
       children: [
-        // 顶栏子导航（对齐图 1）
+        // 顶栏子导航 + 余额
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
           decoration: BoxDecoration(
             color: panelBg,
             border: Border(bottom: BorderSide(color: borderCol)),
           ),
-          child: Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Wrap(
-                spacing: 5,
-                runSpacing: 5,
+                spacing: 6,
+                runSpacing: 6,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  _NetSubBtn(
-                    key: const Key('arcadia_net_channel'),
-                    label: '万界频道',
-                    selected: _networkSubTab == 'channel',
-                    accent: _rose,
-                    onTap: () {
-                      setState(() => _networkSubTab = 'channel');
-                      unawaited(_loadChannelMessages());
-                    },
+                  Wrap(
+                    spacing: 5,
+                    runSpacing: 5,
+                    children: [
+                      _NetSubBtn(
+                        key: const Key('arcadia_net_channel'),
+                        label: '万界频道',
+                        selected: _networkSubTab == 'channel',
+                        accent: _rose,
+                        onTap: () {
+                          setState(() => _networkSubTab = 'channel');
+                          unawaited(_loadChannelMessages());
+                        },
+                      ),
+                      _NetSubBtn(
+                        key: const Key('arcadia_net_workshop'),
+                        label: '兑换中心',
+                        selected: _networkSubTab == 'workshop',
+                        accent: _rose,
+                        onTap: () {
+                          setState(() => _networkSubTab = 'workshop');
+                          unawaited(_loadWorkshop(mineOnly: false));
+                        },
+                      ),
+                      _NetSubBtn(
+                        key: const Key('arcadia_net_upload'),
+                        label: '上传道具',
+                        selected: _networkSubTab == 'upload',
+                        accent: _rose,
+                        onTap: () => setState(() => _networkSubTab = 'upload'),
+                      ),
+                      _NetSubBtn(
+                        key: const Key('arcadia_net_mine'),
+                        label: '我上传的',
+                        selected: _networkSubTab == 'mine',
+                        accent: _rose,
+                        onTap: () {
+                          setState(() => _networkSubTab = 'mine');
+                          unawaited(_loadWorkshop(mineOnly: true));
+                        },
+                      ),
+                    ],
                   ),
-                  _NetSubBtn(
-                    key: const Key('arcadia_net_workshop'),
-                    label: '兑换中心',
-                    selected: _networkSubTab == 'workshop',
-                    accent: _rose,
-                    onTap: () {
-                      setState(() => _networkSubTab = 'workshop');
-                      unawaited(_loadWorkshop(mineOnly: false));
-                    },
-                  ),
-                  _NetSubBtn(
-                    key: const Key('arcadia_net_upload'),
-                    label: '上传道具',
-                    selected: _networkSubTab == 'upload',
-                    accent: _rose,
-                    onTap: () => setState(() => _networkSubTab = 'upload'),
-                  ),
-                  _NetSubBtn(
-                    key: const Key('arcadia_net_mine'),
-                    label: '我上传的',
-                    selected: _networkSubTab == 'mine',
-                    accent: _rose,
-                    onTap: () {
-                      setState(() => _networkSubTab = 'mine');
-                      unawaited(_loadWorkshop(mineOnly: true));
-                    },
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        usingExternal ? '原服余额 ' : '余额 ',
+                        style: TextStyle(
+                            fontSize: 11.2, color: tokens.secondaryText),
+                      ),
+                      Text(
+                        '$_activeNetworkPoints 狄隆',
+                        style: TextStyle(
+                          fontSize: 12.2,
+                          fontWeight: FontWeight.w800,
+                          color: _gold,
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    '余额 ',
-                    style: TextStyle(fontSize: 11.2, color: tokens.secondaryText),
+              const SizedBox(height: 6),
+              // 原插件服务器联机状态与账号密码登录条（直连万界频道与兑换中心）
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                decoration: BoxDecoration(
+                  color: _profile.externalConnected
+                      ? const Color(0xFF10B981).withValues(alpha: 0.1)
+                      : _rose.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(9),
+                  border: Border.all(
+                    color: _profile.externalConnected
+                        ? const Color(0xFF10B981).withValues(alpha: 0.35)
+                        : _rose.withValues(alpha: 0.32),
                   ),
-                  Text(
-                    '${_profile.points} 狄隆',
-                    style: TextStyle(
-                      fontSize: 12.2,
-                      fontWeight: FontWeight.w800,
-                      color: _gold,
+                ),
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 5,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Icon(
+                      _profile.externalConnected
+                          ? Icons.cloud_done_rounded
+                          : Icons.cloud_off_rounded,
+                      size: 14,
+                      color: _profile.externalConnected
+                          ? const Color(0xFF34D399)
+                          : _rose,
                     ),
-                  ),
-                ],
+                    Text(
+                      _profile.externalConnected
+                          ? '原插件服：${_profile.externalUsername.isNotEmpty ? _profile.externalUsername : '已登录'}${extHost.isNotEmpty ? ' ($extHost)' : ''}'
+                          : '未登录原插件服务器（当前为墨屿本地服）',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: tokens.primaryText,
+                      ),
+                    ),
+                    if (_profile.externalConnected) ...[
+                      _NetSubBtn(
+                        key: const Key('arcadia_src_external_btn'),
+                        label: '原插件服',
+                        selected: usingExternal,
+                        accent: const Color(0xFF34D399),
+                        onTap: () {
+                          setState(() => _networkSourcePref = 'external');
+                          if (_networkSubTab == 'channel') {
+                            unawaited(_loadChannelMessages());
+                          } else if (_networkSubTab == 'workshop' ||
+                              _networkSubTab == 'mine') {
+                            unawaited(_loadWorkshop(
+                                mineOnly: _networkSubTab == 'mine'));
+                          }
+                        },
+                      ),
+                      _NetSubBtn(
+                        key: const Key('arcadia_src_local_btn'),
+                        label: '墨屿本地服',
+                        selected: !usingExternal,
+                        accent: _rose,
+                        onTap: () {
+                          setState(() => _networkSourcePref = 'local');
+                          if (_networkSubTab == 'channel') {
+                            unawaited(_loadChannelMessages());
+                          } else if (_networkSubTab == 'workshop' ||
+                              _networkSubTab == 'mine') {
+                            unawaited(_loadWorkshop(
+                                mineOnly: _networkSubTab == 'mine'));
+                          }
+                        },
+                      ),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          minimumSize: const Size(0, 24),
+                        ),
+                        onPressed: _openExternalLoginDialog,
+                        child: const Text('切换账号',
+                            style: TextStyle(fontSize: 10.8)),
+                      ),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          minimumSize: const Size(0, 24),
+                          foregroundColor: const Color(0xFFF87171),
+                        ),
+                        onPressed: _logoutExternalServer,
+                        child: const Text('退出',
+                            style: TextStyle(fontSize: 10.8)),
+                      ),
+                    ] else
+                      FilledButton.tonalIcon(
+                        key: const Key('arcadia_external_login_btn'),
+                        style: FilledButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 9),
+                          minimumSize: const Size(0, 26),
+                        ),
+                        onPressed: _openExternalLoginDialog,
+                        icon: const Icon(Icons.login_rounded, size: 13.5),
+                        label: const Text(
+                          '连接原插件服 / 账号密码登录',
+                          style: TextStyle(fontSize: 11),
+                        ),
+                      ),
+                  ],
+                ),
               ),
+              if (_networkAuthHint != null) ...[
+                const SizedBox(height: 5),
+                Text(
+                  _networkAuthHint!,
+                  style: const TextStyle(
+                      fontSize: 11, color: Color(0xFFF87171)),
+                ),
+              ],
             ],
           ),
         ),
@@ -2662,25 +2971,26 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
                                       ),
                                     ),
                                   ),
-                                  InkWell(
-                                    borderRadius: BorderRadius.circular(6),
-                                    onTap: () => unawaited(_toggleFavoriteWorkshopItem(it)),
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 4,
-                                        vertical: 2,
-                                      ),
-                                      child: Icon(
-                                        it.favorite
-                                            ? Icons.star_rounded
-                                            : Icons.star_border_rounded,
-                                        size: 16,
-                                        color: it.favorite
-                                            ? _gold
-                                            : tokens.secondaryText,
+                                  if (it.source != 'external')
+                                    InkWell(
+                                      borderRadius: BorderRadius.circular(6),
+                                      onTap: () => unawaited(_toggleFavoriteWorkshopItem(it)),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 4,
+                                          vertical: 2,
+                                        ),
+                                        child: Icon(
+                                          it.favorite
+                                              ? Icons.star_rounded
+                                              : Icons.star_border_rounded,
+                                          size: 16,
+                                          color: it.favorite
+                                              ? _gold
+                                              : tokens.secondaryText,
+                                        ),
                                       ),
                                     ),
-                                  ),
                                   if (it.isMine)
                                     TextButton.icon(
                                       style: TextButton.styleFrom(
@@ -2717,12 +3027,15 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
       _snack('请先在角色聊天会话中打开终端，再将道具兑换进角色背包', isError: true);
       return;
     }
+    final src = it.source == 'external' ? 'external' : _lastNetworkSource;
     try {
       final res = await TavernApiClient.instance.postJson(
         '/api/arcadia/workshop/${Uri.encodeComponent(it.id)}/redeem-to-bag',
         <String, dynamic>{
           'characterId': widget.characterId.trim(),
           'targetRoleCharId': _state.selectedCharacterId,
+          'source': src,
+          if (src == 'external') 'externalItem': it.toExternalSnapshot(),
         },
       );
       if (!mounted) return;
@@ -2733,7 +3046,9 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
           );
           final pts = (res['points'] as num?)?.toInt();
           if (pts != null) {
-            _profile = _profile.copyWith(points: pts);
+            _profile = src == 'external'
+                ? _profile.copyWith(externalPoints: pts)
+                : _profile.copyWith(points: pts);
           }
         });
       }
@@ -2745,10 +3060,16 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
   }
 
   Future<void> _collectWorkshopItem(ArcadiaWorkshopItem it) async {
+    final src = it.source == 'external' ? 'external' : _lastNetworkSource;
     try {
       final res = await TavernApiClient.instance.postJson(
         '/api/arcadia/workshop/${Uri.encodeComponent(it.id)}/collect',
-        const <String, dynamic>{},
+        <String, dynamic>{
+          'source': src,
+          'free': it.pointPrice == 0,
+          'expectedPrice': it.pointPrice,
+          'ifUpdatedAt': it.updatedAt,
+        },
       );
       if (!mounted) return;
       final alreadyOwned = res['alreadyOwned'] == true;
@@ -2758,7 +3079,9 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
           : null;
       setState(() {
         if (pts != null) {
-          _profile = _profile.copyWith(points: pts);
+          _profile = src == 'external'
+              ? _profile.copyWith(externalPoints: pts)
+              : _profile.copyWith(points: pts);
         }
         if (updatedMap != null) {
           final updated = ArcadiaWorkshopItem.fromJson(updatedMap);
@@ -2778,9 +3101,10 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
   }
 
   Future<void> _voteWorkshopItem(ArcadiaWorkshopItem it, String vote) async {
+    final src = it.source == 'external' ? 'external' : _lastNetworkSource;
     try {
       final res = await TavernApiClient.instance.postJson(
-        '/api/arcadia/workshop/${Uri.encodeComponent(it.id)}/vote?vote=$vote',
+        '/api/arcadia/workshop/${Uri.encodeComponent(it.id)}/vote?vote=$vote&source=${Uri.encodeQueryComponent(src)}',
         const <String, dynamic>{},
       );
       if (!mounted) return;
@@ -2843,9 +3167,10 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
       ),
     );
     if (confirmed != true || !mounted) return;
+    final src = it.source == 'external' ? 'external' : _lastNetworkSource;
     try {
       await TavernApiClient.instance.deleteJson(
-        '/api/arcadia/workshop/${Uri.encodeComponent(it.id)}',
+        '/api/arcadia/workshop/${Uri.encodeComponent(it.id)}?source=${Uri.encodeQueryComponent(src)}',
       );
       if (!mounted) return;
       setState(() {
@@ -2998,6 +3323,7 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
                     final res = await TavernApiClient.instance.postJson(
                       '/api/arcadia/workshop',
                       <String, dynamic>{
+                        'source': _effectiveNetworkSource,
                         'name': name,
                         'productCategory': _upCategory,
                         'itemType': _upItemType,
@@ -3048,112 +3374,57 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
     );
   }
 
-  // ─────────────── 3. 人物页 ───────────────
+  // ─────────────── 3. 人物页（完整 7 大模块：概览/技能/效果/身体/关系/纹身/改造 + 分组人物列表） ───────────────
 
   Widget _buildCharactersTab(
     BuildContext context,
     Color panelBg,
     Color borderCol,
   ) {
-    final tokens = context.tavernTokens;
-    return ListView(
-      padding: const EdgeInsets.all(12),
-      children: [
-        Row(
-          children: [
-            Text(
-              '已登记人物 (${_state.characters.length})',
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: FontWeight.w700,
-                color: tokens.primaryText,
-              ),
+    return ArcadiaCharacterDetailPanel(
+      state: _state,
+      panelBg: panelBg,
+      borderCol: borderCol,
+      roseColor: _rose,
+      goldColor: _gold,
+      syncingDb: _syncingDb,
+      onSelectCharacter: (cid) => setState(() {
+        _state = _state.copyWith(selectedCharacterId: cid);
+      }),
+      onUpdateCharacter: (updated) {
+        final nextChars = _state.characters
+            .map((x) => x.id == updated.id ? updated : x)
+            .toList();
+        unawaited(
+          _persistState(
+            _state.copyWith(enabled: true, characters: nextChars),
+            toast: '已更新人物「${updated.name}」档案',
+          ),
+        );
+      },
+      onDeleteCharacter: (removed) {
+        final nextChars =
+            _state.characters.where((x) => x.id != removed.id).toList();
+        final nextSel = nextChars.isNotEmpty ? nextChars.first.id : '';
+        unawaited(
+          _persistState(
+            _state.copyWith(
+              characters: nextChars,
+              selectedCharacterId: nextSel,
             ),
-            const Spacer(),
-            FilledButton.tonalIcon(
-              style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
-              onPressed: () => _openAddCharacterDialog(),
-              icon: const Icon(Icons.person_add_outlined, size: 15),
-              label: const Text('新增人物', style: TextStyle(fontSize: 11.5)),
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        ..._state.characters.map((c) {
-          return Container(
-            margin: const EdgeInsets.only(bottom: 8),
-            padding: const EdgeInsets.all(11),
-            decoration: BoxDecoration(
-              color: panelBg,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: borderCol),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    CircleAvatar(
-                      radius: 15,
-                      backgroundColor: _rose.withValues(alpha: 0.2),
-                      child: Text(
-                        c.name.isNotEmpty ? c.name[0] : '?',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          color: _rose,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 9),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '${c.name}  ${c.title}',
-                            style: TextStyle(
-                              fontSize: 13.2,
-                              fontWeight: FontWeight.w700,
-                              color: tokens.primaryText,
-                            ),
-                          ),
-                          Text(
-                            '${c.relation.isNotEmpty ? c.relation : c.role} · 位置：${c.location.isEmpty ? '未知' : c.location} · 持有 ${c.currency}${_state.currencyUnit} · 物品 ${c.items.length} 件',
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: tokens.secondaryText,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: () => setState(() {
-                        _state = _state.copyWith(selectedCharacterId: c.id);
-                        _itemCategoryFilter = '全部';
-                        _selectedItemId =
-                            c.items.isNotEmpty ? c.items.first.id : null;
-                        _activeTab = 'items';
-                      }),
-                      child: const Text('查看背包', style: TextStyle(fontSize: 11.5)),
-                    ),
-                  ],
-                ),
-                if (c.bio.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  Text(
-                    c.bio,
-                    style: TextStyle(
-                      fontSize: 11.8,
-                      color: tokens.secondaryText,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          );
-        }),
-      ],
+            toast: '已移除人物「${removed.name}」',
+          ),
+        );
+      },
+      onOpenAddCharacter: _openAddCharacterDialog,
+      onOpenBag: (c) => setState(() {
+        _state = _state.copyWith(selectedCharacterId: c.id);
+        _itemCategoryFilter = '全部';
+        _selectedItemId = c.items.isNotEmpty ? c.items.first.id : null;
+        _activeTab = 'items';
+      }),
+      onSyncFromDatabase: _syncFromDatabase,
+      onOpenAiSync: _openAiEditDialog,
     );
   }
 
@@ -3169,6 +3440,7 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
       _persistState(
         _state.copyWith(
           enabled: true,
+          selectedCharacterId: added.id,
           characters: <ArcadiaRoleCharacter>[
             ..._state.characters,
             added,
@@ -3179,7 +3451,7 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
     );
   }
 
-  // ─────────────── 4. 任务页（E~SSS 评级 + 一键领狄隆与成就） ───────────────
+  // ─────────────── 4. 任务页（任务大厅联动 + E~SSS 评级 + 完成直接修改人物属性与领狄隆） ───────────────
 
   Widget _buildQuestsTab(
     BuildContext context,
@@ -3209,12 +3481,18 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
             ),
           ],
         ),
+        const SizedBox(height: 6),
+        Text(
+          '在右侧「任务」大厅点击「接取到阿卡狄亚」即可绑定人物与属性奖励；完成结算后自动写入目标人物属性并同步正文。',
+          style: TextStyle(fontSize: 11, color: tokens.secondaryText),
+        ),
         const SizedBox(height: 10),
         ..._state.quests.map((q) {
           final rCol = arcadiaRankColor(q.rank);
           final claimed = q.status == 'claimed';
+          final ruleExpanded = _expandedQuestRuleIds.contains(q.id);
           return Container(
-            margin: const EdgeInsets.only(bottom: 8),
+            margin: const EdgeInsets.only(bottom: 10),
             padding: const EdgeInsets.all(11),
             decoration: BoxDecoration(
               color: panelBg,
@@ -3244,7 +3522,26 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
                         ),
                       ),
                     ),
-                    const SizedBox(width: 7),
+                    const SizedBox(width: 6),
+                    if (q.source == 'task_hall') ...[
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: _rose.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          q.category.isNotEmpty ? q.category : '任务大厅',
+                          style: TextStyle(
+                            fontSize: 10.2,
+                            fontWeight: FontWeight.w700,
+                            color: _rose,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
                     Expanded(
                       child: Text(
                         q.title,
@@ -3265,13 +3562,127 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
                     ),
                   ],
                 ),
+                if (q.targetCharacterName.isNotEmpty) ...[
+                  const SizedBox(height: 5),
+                  Text(
+                    '目标人物：${q.targetCharacterName}',
+                    style: TextStyle(
+                      fontSize: 11.2,
+                      fontWeight: FontWeight.w600,
+                      color: _rose,
+                    ),
+                  ),
+                ],
                 if (q.description.isNotEmpty) ...[
                   const SizedBox(height: 5),
                   Text(
                     q.description,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 11.8,
+                      fontSize: 11.6,
                       color: tokens.secondaryText,
+                    ),
+                  ),
+                ],
+                if (q.rewardEffects.isNotEmpty) ...[
+                  const SizedBox(height: 7),
+                  Wrap(
+                    spacing: 5,
+                    runSpacing: 5,
+                    children: q.rewardEffects
+                        .map(
+                          (ef) => Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 7, vertical: 2.5),
+                            decoration: BoxDecoration(
+                              color: _rose.withValues(alpha: 0.13),
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                  color: _rose.withValues(alpha: 0.3)),
+                            ),
+                            child: Text(
+                              ef.displayLabel,
+                              style: TextStyle(
+                                fontSize: 10.6,
+                                fontWeight: FontWeight.w600,
+                                color: tokens.primaryText,
+                              ),
+                            ),
+                          ),
+                        )
+                        .toList(),
+                  ),
+                ],
+                if (q.ruleContent.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  InkWell(
+                    onTap: () => setState(() {
+                      if (ruleExpanded) {
+                        _expandedQuestRuleIds.remove(q.id);
+                      } else {
+                        _expandedQuestRuleIds.add(q.id);
+                      }
+                    }),
+                    child: Text(
+                      ruleExpanded ? '收起任务规则详情 ▲' : '展开任务规则详情 ▼',
+                      style: TextStyle(fontSize: 11, color: _rose),
+                    ),
+                  ),
+                  if (ruleExpanded) ...[
+                    const SizedBox(height: 5),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: tokens.primaryText.withValues(alpha: 0.04),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        q.ruleContent,
+                        style: TextStyle(
+                          fontSize: 11,
+                          height: 1.45,
+                          color: tokens.secondaryText,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+                if (claimed && q.appliedChanges.isNotEmpty) ...[
+                  const SizedBox(height: 7),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF10B981).withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: const Color(0xFF10B981).withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          '已结算人物属性变更：',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF34D399),
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        ...q.appliedChanges.map(
+                          (line) => Text(
+                            '• $line',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: tokens.primaryText,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ],
@@ -3281,7 +3692,7 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
                   children: [
                     if (claimed)
                       const Text(
-                        '✓ 已领取奖励',
+                        '✓ 已结算属性并领取奖励',
                         style: TextStyle(
                           fontSize: 11.5,
                           color: Color(0xFF34D399),
@@ -3290,6 +3701,7 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
                       )
                     else
                       FilledButton.tonal(
+                        key: Key('arcadia_claim_quest_${q.id}'),
                         style: FilledButton.styleFrom(
                           visualDensity: VisualDensity.compact,
                         ),
@@ -3298,8 +3710,10 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
                             : () => unawaited(_claimQuest(q)),
                         child: Text(
                           _claimingQuestIds.contains(q.id)
-                              ? '领取中…'
-                              : '完成并领取狄隆',
+                              ? '结算中…'
+                              : (q.rewardEffects.isNotEmpty
+                                  ? '完成并修改属性'
+                                  : '完成并领取狄隆'),
                           style: const TextStyle(fontSize: 11.5),
                         ),
                       ),
@@ -3333,6 +3747,10 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
         },
       );
       if (!mounted) return;
+      final applied = (res['appliedChanges'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .where((e) => e.trim().isNotEmpty)
+          .toList();
       setState(() {
         if (res['state'] is Map) {
           _state = ArcadiaSessionState.fromJson(
@@ -3341,7 +3759,9 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
         } else {
           _state = _state.copyWith(
             quests: _state.quests
-                .map((x) => x.id == q.id ? x.copyWith(status: 'claimed') : x)
+                .map((x) => x.id == q.id
+                    ? x.copyWith(status: 'claimed', appliedChanges: applied)
+                    : x)
                 .toList(),
           );
         }
@@ -3352,11 +3772,13 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
         }
       });
       widget.onStateChanged?.call();
-      _snack(
-        res['alreadyClaimed'] == true
-            ? '该任务奖励已领取过'
-            : '任务完成！已到账 +${q.rewardDilong} 狄隆',
-      );
+      if (res['alreadyClaimed'] == true) {
+        _snack('该任务奖励已领取过');
+      } else if (applied.isNotEmpty) {
+        _snack('任务完成！+${q.rewardDilong} 狄隆，已修改：${applied.take(2).join('；')}');
+      } else {
+        _snack('任务完成！已到账 +${q.rewardDilong} 狄隆');
+      }
     } catch (e) {
       _snack('领奖失败：$e', isError: true);
     } finally {
@@ -3369,7 +3791,9 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
   Future<void> _openAddQuestDialog() async {
     final added = await showDialog<ArcadiaQuestRecord>(
       context: context,
-      builder: (_) => const _ArcadiaAddQuestDialog(),
+      builder: (_) => _ArcadiaAddQuestDialog(
+        characters: _state.characters,
+      ),
     );
     if (!mounted || added == null) return;
     unawaited(
@@ -3383,73 +3807,37 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
     );
   }
 
-  // ─────────────── 5. 世界页 ───────────────
+  // ─────────────── 5. 世界页（全量世界图谱 + 地点全图 + 势力 + 世界词条与事件 + 当前场景切片） ───────────────
 
   Widget _buildWorldTab(
     BuildContext context,
     Color panelBg,
     Color borderCol,
   ) {
-    return ListView(
-      padding: const EdgeInsets.all(12),
-      children: [
-        TextField(
-          controller: _worldDayCtrl,
-          decoration: const InputDecoration(labelText: '当前时间（如 第1日 10:40）', isDense: true),
-        ),
-        const SizedBox(height: 10),
-        TextField(
-          controller: _worldRegionCtrl,
-          decoration: const InputDecoration(labelText: '当前区域 / 地点', isDense: true),
-        ),
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _worldVisCtrl,
-                decoration: const InputDecoration(labelText: '环境状态（公开/私密/警戒）', isDense: true),
-              ),
+    return ArcadiaWorldFullPanel(
+      world: _state.world,
+      dayCtrl: _worldDayCtrl,
+      regionCtrl: _worldRegionCtrl,
+      visCtrl: _worldVisCtrl,
+      weatherCtrl: _worldWeatherCtrl,
+      sceneCtrl: _worldSceneCtrl,
+      panelBg: panelBg,
+      borderCol: borderCol,
+      roseColor: _rose,
+      syncingDb: _syncingDb,
+      onSaveWorld: (nextWorld) {
+        unawaited(
+          _persistState(
+            _state.copyWith(
+              enabled: true,
+              world: nextWorld,
             ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: TextField(
-                controller: _worldWeatherCtrl,
-                decoration: const InputDecoration(labelText: '天气与氛围', isDense: true),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        TextField(
-          controller: _worldSceneCtrl,
-          maxLines: 4,
-          decoration: const InputDecoration(labelText: '当前场景实况描述', isDense: true),
-        ),
-        const SizedBox(height: 12),
-        FilledButton.icon(
-          style: FilledButton.styleFrom(backgroundColor: _rose),
-          onPressed: () {
-            unawaited(
-              _persistState(
-                _state.copyWith(
-                  enabled: true,
-                  world: _state.world.copyWith(
-                    dayLabel: _worldDayCtrl.text.trim(),
-                    region: _worldRegionCtrl.text.trim(),
-                    visibility: _worldVisCtrl.text.trim(),
-                    weather: _worldWeatherCtrl.text.trim(),
-                    sceneDesc: _worldSceneCtrl.text.trim(),
-                  ),
-                ),
-                toast: '已保存世界实况',
-              ),
-            );
-          },
-          icon: const Icon(Icons.save_outlined, size: 16),
-          label: const Text('保存世界实况'),
-        ),
-      ],
+            toast: '已保存全量世界观与当前实况',
+          ),
+        );
+      },
+      onSyncFromDatabase: _syncFromDatabase,
+      onOpenAiSync: _openAiEditDialog,
     );
   }
 
@@ -3875,7 +4263,7 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                '可选：外接独立 ArcadiaItemWorkshop-v2 服务端',
+                '可选：连接原插件 ArcadiaItemWorkshop-v2/v1 服务端',
                 style: TextStyle(
                   fontSize: 12.5,
                   fontWeight: FontWeight.w700,
@@ -3884,16 +4272,47 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
               ),
               const SizedBox(height: 4),
               Text(
-                '默认使用墨屿内置工坊与频道；如你有自建上游服务器（HTTPS），可填入地址与令牌直连代理。',
+                '推荐使用账号密码一键登录（支持 HTTPS 与公网 HTTP 地址），登录后万界频道与兑换中心自动直连原服；也支持下方手动填令牌。',
                 style: TextStyle(fontSize: 11, color: tokens.secondaryText),
               ),
               const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: _rose,
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    onPressed: _openExternalLoginDialog,
+                    icon: const Icon(Icons.login_rounded, size: 15),
+                    label: Text(
+                      _profile.externalConnected
+                          ? '已登录原服 (${_profile.externalUsername}) · 切换账号'
+                          : '账号密码登录原插件服务器',
+                      style: const TextStyle(fontSize: 11.6),
+                    ),
+                  ),
+                  if (_profile.externalConnected)
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      onPressed: _logoutExternalServer,
+                      icon: const Icon(Icons.logout_rounded, size: 14),
+                      label: const Text('退出原服登录',
+                          style: TextStyle(fontSize: 11.4)),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
               TextField(
                 controller: _extServerUrlCtrl,
                 style: const TextStyle(fontSize: 12),
                 decoration: const InputDecoration(
                   isDense: true,
-                  labelText: '外部服务器地址（HTTPS，留空停用）',
+                  labelText: '外部服务器地址（HTTPS 或公网 HTTP，留空停用）',
                   hintText: 'https://your-arcadia-server.example.com',
                 ),
               ),
@@ -3980,6 +4399,7 @@ Future<void> showArcadiaTerminalDialog(
   BuildContext context, {
   required String characterId,
   required Color accentColor,
+  String? initialTab,
   VoidCallback? onStateChanged,
 }) {
   final tokens = context.tavernTokens;
@@ -4006,6 +4426,7 @@ Future<void> showArcadiaTerminalDialog(
               characterId: characterId,
               accentColor: accentColor,
               compact: false,
+              initialTab: initialTab,
               onClose: () => Navigator.of(ctx).pop(),
               onStateChanged: onStateChanged,
             ),
@@ -4799,7 +5220,9 @@ class _ArcadiaAddCharacterDialogState
 }
 
 class _ArcadiaAddQuestDialog extends StatefulWidget {
-  const _ArcadiaAddQuestDialog();
+  const _ArcadiaAddQuestDialog({this.characters = const <ArcadiaRoleCharacter>[]});
+
+  final List<ArcadiaRoleCharacter> characters;
 
   @override
   State<_ArcadiaAddQuestDialog> createState() => _ArcadiaAddQuestDialogState();
@@ -4810,6 +5233,16 @@ class _ArcadiaAddQuestDialogState extends State<_ArcadiaAddQuestDialog> {
   final TextEditingController _descCtrl = TextEditingController();
   final TextEditingController _rewardCtrl = TextEditingController(text: '80');
   String _rank = 'C';
+  String _targetCharId = '';
+  List<ArcadiaQuestRewardEffect> _rewardEffects = <ArcadiaQuestRewardEffect>[];
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.characters.isNotEmpty) {
+      _targetCharId = widget.characters.first.id;
+    }
+  }
 
   @override
   void dispose() {
@@ -4819,56 +5252,126 @@ class _ArcadiaAddQuestDialogState extends State<_ArcadiaAddQuestDialog> {
     super.dispose();
   }
 
+  Future<void> _addEffect() async {
+    final added = await showDialog<ArcadiaQuestRewardEffect>(
+      context: context,
+      builder: (_) => const ArcadiaRewardEffectEditorDialog(),
+    );
+    if (added != null && mounted) {
+      setState(() => _rewardEffects = [..._rewardEffects, added]);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
       title: const Text('新建委托任务', style: TextStyle(fontSize: 15)),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: _titleCtrl,
-              decoration: const InputDecoration(labelText: '任务标题 *', isDense: true),
-            ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Expanded(
-                  child: DropdownButtonFormField<String>(
-                    initialValue: _rank,
+      content: SizedBox(
+        width: 400,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                controller: _titleCtrl,
+                decoration:
+                    const InputDecoration(labelText: '任务标题 *', isDense: true),
+              ),
+              const SizedBox(height: 8),
+              if (widget.characters.isNotEmpty) ...[
+                DropdownButtonFormField<String>(
+                  initialValue: _targetCharId,
+                  isDense: true,
+                  decoration: const InputDecoration(
+                    labelText: '绑定目标人物（完成后修改其属性）',
                     isDense: true,
-                    decoration: const InputDecoration(labelText: '评级'),
-                    items: kArcadiaQuestRanks
-                        .map(
-                          (r) => DropdownMenuItem(value: r, child: Text('$r 级')),
-                        )
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) setState(() => _rank = v);
-                    },
                   ),
+                  items: widget.characters
+                      .map((c) => DropdownMenuItem(
+                            value: c.id,
+                            child: Text(c.name, overflow: TextOverflow.ellipsis),
+                          ))
+                      .toList(),
+                  onChanged: (v) {
+                    if (v != null) setState(() => _targetCharId = v);
+                  },
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: TextField(
-                    controller: _rewardCtrl,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: '狄隆奖励 (0-500)',
+                const SizedBox(height: 8),
+              ],
+              Row(
+                children: [
+                  Expanded(
+                    child: DropdownButtonFormField<String>(
+                      initialValue: _rank,
                       isDense: true,
+                      decoration: const InputDecoration(labelText: '评级'),
+                      items: kArcadiaQuestRanks
+                          .map(
+                            (r) => DropdownMenuItem(value: r, child: Text('$r 级')),
+                          )
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) setState(() => _rank = v);
+                      },
                     ),
                   ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      controller: _rewardCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: '狄隆奖励 (0-500)',
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _descCtrl,
+                maxLines: 3,
+                decoration:
+                    const InputDecoration(labelText: '任务目标描述', isDense: true),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Text('完成属性奖励 (${_rewardEffects.length})',
+                      style: const TextStyle(
+                          fontSize: 12, fontWeight: FontWeight.w600)),
+                  const Spacer(),
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact),
+                    onPressed: _addEffect,
+                    icon: const Icon(Icons.add_rounded, size: 15),
+                    label:
+                        const Text('添加属性变化', style: TextStyle(fontSize: 11.2)),
+                  ),
+                ],
+              ),
+              if (_rewardEffects.isNotEmpty)
+                Wrap(
+                  spacing: 5,
+                  runSpacing: 5,
+                  children: _rewardEffects
+                      .map(
+                        (ef) => InputChip(
+                          label: Text(ef.displayLabel,
+                              style: const TextStyle(fontSize: 11)),
+                          onDeleted: () => setState(() => _rewardEffects =
+                              _rewardEffects
+                                  .where((x) => x.id != ef.id)
+                                  .toList()),
+                        ),
+                      )
+                      .toList(),
                 ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _descCtrl,
-              maxLines: 3,
-              decoration: const InputDecoration(labelText: '任务目标描述', isDense: true),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
       actions: [
@@ -4880,6 +5383,10 @@ class _ArcadiaAddQuestDialogState extends State<_ArcadiaAddQuestDialog> {
           onPressed: () {
             final t = _titleCtrl.text.trim();
             if (t.isEmpty) return;
+            final targetChar = widget.characters
+                .where((c) => c.id == _targetCharId)
+                .cast<ArcadiaRoleCharacter?>()
+                .firstOrNull;
             Navigator.of(context).pop(
               ArcadiaQuestRecord(
                 id: 'q_${DateTime.now().millisecondsSinceEpoch}',
@@ -4888,6 +5395,9 @@ class _ArcadiaAddQuestDialogState extends State<_ArcadiaAddQuestDialog> {
                 rewardDilong:
                     (int.tryParse(_rewardCtrl.text.trim()) ?? 50).clamp(0, 500),
                 description: _descCtrl.text.trim(),
+                targetCharacterId: targetChar?.id ?? '',
+                targetCharacterName: targetChar?.name ?? '',
+                rewardEffects: _rewardEffects,
               ),
             );
           },

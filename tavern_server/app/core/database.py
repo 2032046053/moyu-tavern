@@ -262,6 +262,17 @@ def run_lightweight_migrations() -> None:
                     text("ALTER TABLE user_plugins ADD COLUMN content_hash VARCHAR(64) NOT NULL DEFAULT ''")
                 )
 
+        if "arcadia_user_accounts" in tables:
+            arc_cols = {c["name"] for c in inspector.get_columns("arcadia_user_accounts")}
+            if "external_username" not in arc_cols:
+                conn.execute(
+                    text("ALTER TABLE arcadia_user_accounts ADD COLUMN external_username VARCHAR(80) NOT NULL DEFAULT ''")
+                )
+            if "external_profile_json" not in arc_cols:
+                conn.execute(
+                    text("ALTER TABLE arcadia_user_accounts ADD COLUMN external_profile_json TEXT NOT NULL DEFAULT '{}'")
+                )
+
         if "companion_messages" in tables and not any(
             idx["name"] == "uq_companion_friend_seq"
             for idx in inspector.get_indexes("companion_messages")

@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 from typing import Any, Dict, List, Optional
-from urllib.parse import urlparse
+from urllib.parse import quote, urlencode, urlparse
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -18,7 +18,6 @@ from sqlalchemy.orm import Session
 
 from ..core.database import get_db
 from ..core.security import get_current_user
-from ..engine.plugin_engine import validate_public_https_url
 from ..models.entities import (
     ArcadiaArchiveRecord,
     ArcadiaChannelMessage,
@@ -31,11 +30,19 @@ from ..models.entities import (
     User,
 )
 from ..services.plugin_sandbox_extras import sanitize_upstream_error_text
+from ..services.arcadia_hydration import (
+    apply_quest_reward_effects_to_state,
+    hydrate_arcadia_state_from_database,
+    infer_quest_from_task_hall,
+    normalize_quest_record,
+    normalize_quest_reward_effects,
+)
 from ..services.arcadia_service import (
     ARCADIA_QUALITIES,
     ARCADIA_QUEST_RANKS,
     _append_ledger,
     _build_v2_item_package,
+    _extract_upstream_error,
     _format_relative_active,
     compute_creator_profile,
     ensure_arcadia_user_account,
@@ -43,11 +50,16 @@ from ..services.arcadia_service import (
     export_arcadia_item_to_worldbook,
     get_arcadia_upstream_snapshot,
     load_arcadia_archive_bundle,
+    login_external_arcadia_server,
     normalize_arcadia_session_state,
+    normalize_upstream_chat_messages,
+    normalize_upstream_workshop_items,
     proxy_external_arcadia_request,
+    register_external_arcadia_server,
     run_arcadia_ai_edit,
     serialize_workshop_entry,
     sync_arcadia_upstream,
+    validate_public_arcadia_server_url,
 )
 
 router = APIRouter(prefix="/api/arcadia", tags=["arcadia"])
@@ -76,15 +88,21 @@ class ArcadiaWorkshopCreateRequest(BaseModel):
     loreSafety: str = Field(default="", max_length=800)
     loreAi: str = Field(default="", max_length=1000)
     keywords: List[str] = Field(default_factory=list)
+    source: str = Field(default="auto", max_length=16)  # auto | external | local
 
 
 class ArcadiaCollectRequest(BaseModel):
     free: bool = False
+    expectedPrice: int = Field(default=0, ge=0, le=999999999)
+    ifUpdatedAt: str = Field(default="", max_length=64)
+    source: str = Field(default="auto", max_length=16)
 
 
 class ArcadiaRedeemToBagRequest(BaseModel):
     characterId: str = Field(min_length=1, max_length=64)
     targetRoleCharId: str = Field(default="", max_length=64)
+    source: str = Field(default="auto", max_length=16)
+    externalItem: Optional[Dict[str, Any]] = None
 
 
 class ArcadiaChannelPostRequest(BaseModel):
@@ -92,6 +110,7 @@ class ArcadiaChannelPostRequest(BaseModel):
     displayName: str = Field(default="", max_length=80)
     worldLabel: str = Field(default="", max_length=80)
     content: str = Field(min_length=1, max_length=1000)
+    source: str = Field(default="auto", max_length=16)  # auto | external | local
 
 
 class ArcadiaQuestClaimRequest(BaseModel):
@@ -101,6 +120,26 @@ class ArcadiaQuestClaimRequest(BaseModel):
     rank: str = Field(default="E", max_length=8)
     rewardDilong: int = Field(default=20, ge=0, le=99999)
     completionMode: str = Field(default="manual", max_length=16)
+
+
+class ArcadiaAcceptTaskHallRequest(BaseModel):
+    characterId: str = Field(min_length=1, max_length=64)
+    targetRoleCharId: str = Field(default="", max_length=64)
+    taskId: str = Field(default="", max_length=80)
+    title: str = Field(min_length=1, max_length=120)
+    category: str = Field(default="任务大厅", max_length=40)
+    kind: str = Field(default="rule", max_length=24)
+    content: str = Field(default="", max_length=6000)
+    rank: str = Field(default="", max_length=8)
+    rewardDilong: Optional[int] = Field(default=None, ge=0, le=500)
+    objectives: Optional[List[str]] = None
+    rewardEffects: Optional[List[Dict[str, Any]]] = None
+
+
+class ArcadiaExternalAuthRequest(BaseModel):
+    serverUrl: str = Field(min_length=8, max_length=512)
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=128)
 
 
 class ArcadiaSetTitleRequest(BaseModel):
@@ -180,6 +219,45 @@ def _get_or_create_session(
     return ch, sess
 
 
+def _resolve_network_source(acc: ArcadiaUserAccount, requested_source: str) -> str:
+    mode = (requested_source or "auto").strip().lower()
+    has_ext = bool((acc.external_server_url or "").strip() and (acc.external_token or "").strip())
+    if mode == "local":
+        return "local"
+    if mode == "external":
+        if not has_ext:
+            raise HTTPException(
+                status_code=401,
+                detail="尚未登录原插件服务器，请先填写原服地址并使用账号密码登录",
+            )
+        return "external"
+    return "external" if has_ext else "local"
+
+
+def _persist_external_profile_snapshot(
+    db: Session,
+    acc: ArcadiaUserAccount,
+    *,
+    user_data: Optional[Dict[str, Any]] = None,
+    creator_data: Optional[Dict[str, Any]] = None,
+) -> None:
+    try:
+        cur = json.loads(getattr(acc, "external_profile_json", "{}") or "{}")
+        if not isinstance(cur, dict):
+            cur = {}
+    except Exception:
+        cur = {}
+    src = user_data if isinstance(user_data, dict) else (creator_data if isinstance(creator_data, dict) else {})
+    if src:
+        for k in ("id", "username", "role", "points", "shortCode", "activeTitle", "activeTitleName"):
+            if k in src and src[k] is not None:
+                cur[k] = src[k]
+        if str(src.get("username") or "").strip():
+            acc.external_username = str(src["username"]).strip()[:80]
+        acc.external_profile_json = json.dumps(cur, ensure_ascii=False)
+        db.commit()
+
+
 # ─────────────────────── 1. 上游实时同步与终端全量引导 ───────────────────────
 
 
@@ -210,9 +288,19 @@ async def get_arcadia_bootstrap(
     upstream = await sync_arcadia_upstream(force=syncUpstream) if syncUpstream else get_arcadia_upstream_snapshot()
     ch: Optional[Character] = None
     sess_state: Dict[str, Any] = {}
+    hydration_stats: Dict[str, Any] = {}
     if characterId.strip():
         ch, sess = _get_or_create_session(db, current_user, characterId.strip())
-        sess_state = normalize_arcadia_session_state(getattr(sess, "arcadia_state_json", "{}"), ch, current_user)
+        raw_before = getattr(sess, "arcadia_state_json", "{}") or "{}"
+        base_state = normalize_arcadia_session_state(raw_before, ch, current_user)
+        # 每次引导自动从记忆库/世界书/MVU/上下文轻量同步，自动清除被误认的非人物卡名并补全整个世界识别统计
+        sess_state, hydration_stats = hydrate_arcadia_state_from_database(
+            db, current_user, ch, sess, base_state, force_refresh=False
+        )
+        new_json = json.dumps(sess_state, ensure_ascii=False)
+        if new_json != raw_before:
+            sess.arcadia_state_json = new_json
+            db.commit()
     else:
         sess_state = normalize_arcadia_session_state({}, None, current_user)
 
@@ -222,6 +310,29 @@ async def get_arcadia_bootstrap(
         "upstream": upstream,
         "profile": profile,
         "state": sess_state,
+        "hydration": hydration_stats,
+    }
+
+
+@router.post("/session/{character_id}/sync-from-db")
+def sync_arcadia_from_database_route(
+    character_id: str,
+    forceRefresh: bool = Query(default=True),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """手动触发从数据库（记忆库表格/ACU表/MVU/世界书全量词条/剧情状态）与近期上下文全量拉取人物 7 大模块与整个世界。"""
+    ch, sess = _get_or_create_session(db, current_user, character_id)
+    base_state = normalize_arcadia_session_state(getattr(sess, "arcadia_state_json", "{}"), ch, current_user)
+    hydrated, stats = hydrate_arcadia_state_from_database(
+        db, current_user, ch, sess, base_state, force_refresh=forceRefresh
+    )
+    sess.arcadia_state_json = json.dumps(hydrated, ensure_ascii=False)
+    db.commit()
+    return {
+        "ok": True,
+        "state": hydrated,
+        "stats": stats,
     }
 
 
@@ -232,7 +343,7 @@ def save_arcadia_session_state_route(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """保存当前角色会话的阿卡狄亚终端状态（人物/物品/装备/任务/世界/正文注入开关）。"""
+    """保存当前角色会话的阿卡狄亚终端状态（人物 7 大模块/物品/装备/任务/世界全貌/正文注入开关）。"""
     ch, sess = _get_or_create_session(db, current_user, character_id)
     norm = normalize_arcadia_session_state(req.state, ch, current_user)
     sess.arcadia_state_json = json.dumps(norm, ensure_ascii=False)
@@ -240,11 +351,11 @@ def save_arcadia_session_state_route(
     return {"ok": True, "state": norm}
 
 
-# ─────────────────────── 2. 阿卡狄亚网络：工坊、主线道具、赞踩、收录与兑换 ───────────────────────
+# ─────────────────────── 2. 阿卡狄亚网络：工坊、主线道具、赞踩、收录与兑换（支持原插件联机服 + 本地服双模） ───────────────────────
 
 
 @router.get("/workshop")
-def list_arcadia_workshop(
+async def list_arcadia_workshop(
     scope: str = Query(default="all"),  # all | workshop | default_item
     productCategory: str = Query(default=""),
     itemType: str = Query(default=""),
@@ -255,12 +366,116 @@ def list_arcadia_workshop(
     sort: str = Query(default="newest"),
     limit: int = Query(default=30, ge=1, le=80),
     offset: int = Query(default=0, ge=0),
+    source: str = Query(default="auto"),  # auto | external | local
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """多维筛选阿卡狄亚创意工坊与主线道具目录（支持 11 大分类 / 物品类型 / 标签 / 8 档品质 / 我的上传）。"""
+    """多维筛选阿卡狄亚创意工坊与主线道具目录（支持原插件联机服实时拉取与墨屿本地服双模式）。"""
     ensure_default_workshop_seeded(db)
     acc = ensure_arcadia_user_account(db, current_user)
+    active_source = _resolve_network_source(acc, source)
+
+    if active_source == "external":
+        ext_items: List[Dict[str, Any]] = []
+        ext_points: Optional[int] = None
+        ext_user = str(getattr(acc, "external_username", "") or "")
+        # 上游工坊允许 limit 为 10 / 20 / 50
+        up_limit = 50 if limit >= 30 else (20 if limit >= 15 else 10)
+        try:
+            if scope in ("all", "workshop") or mine:
+                params: Dict[str, Any] = {"limit": up_limit, "offset": offset}
+                if mine:
+                    params["mine"] = "1"
+                if productCategory.strip() and productCategory.strip() != "全部":
+                    params["productCategory"] = productCategory.strip()
+                if itemType.strip() and itemType.strip() != "全部":
+                    params["itemType"] = itemType.strip()
+                if quality.strip() and quality.strip() != "全部":
+                    params["quality"] = quality.strip()
+                if tag.strip():
+                    params["tag"] = tag.strip()
+                if q.strip():
+                    params["q"] = q.strip()
+                if sort in ("likes_desc", "downloads_desc", "oldest", "newest"):
+                    params["sort"] = sort
+                qs = urlencode(params)
+                res = await proxy_external_arcadia_request(
+                    base_url=acc.external_server_url,
+                    path=f"/api/worldbook/workshop?{qs}",
+                    method="GET",
+                    token=acc.external_token,
+                )
+                if res.get("status") == 401:
+                    raise HTTPException(status_code=401, detail="原插件服务器登录已失效，请重新使用账号密码登录")
+                if not res.get("ok"):
+                    raise HTTPException(
+                        status_code=502,
+                        detail=_extract_upstream_error(res.get("data"), f"原服兑换中心异常（HTTP {res.get('status')}）"),
+                    )
+                data_obj = res.get("data") if isinstance(res.get("data"), dict) else {}
+                ext_items.extend(
+                    normalize_upstream_workshop_items(data_obj, scope="workshop", current_username=ext_user)
+                )
+
+            if not mine and scope in ("all", "default_item"):
+                d_res = await proxy_external_arcadia_request(
+                    base_url=acc.external_server_url,
+                    path=f"/api/default-items?offset={offset}",
+                    method="GET",
+                    token=acc.external_token,
+                )
+                if d_res.get("ok") and isinstance(d_res.get("data"), dict):
+                    def_items = normalize_upstream_workshop_items(
+                        d_res["data"], scope="default_item", current_username=ext_user
+                    )
+                    # 主线道具若带前端筛选，做一次本地过滤保持一致体验
+                    q_low = q.strip().lower()
+                    for di in def_items:
+                        if productCategory.strip() and productCategory.strip() != "全部" and di["productCategory"] != productCategory.strip():
+                            continue
+                        if quality.strip() and quality.strip() != "全部" and di["quality"] != quality.strip():
+                            continue
+                        if q_low and q_low not in f"{di['name']} {di['summary']} {di['authorName']}".lower():
+                            continue
+                        ext_items.append(di)
+
+            # 顺带拉取一次原服最新积分（容错）
+            try:
+                me_res = await proxy_external_arcadia_request(
+                    base_url=acc.external_server_url,
+                    path="/api/auth/me",
+                    method="GET",
+                    token=acc.external_token,
+                )
+                if me_res.get("ok") and isinstance(me_res.get("data"), dict):
+                    u_info = me_res["data"].get("user") if isinstance(me_res["data"].get("user"), dict) else {}
+                    if "points" in u_info:
+                        ext_points = int(u_info["points"] or 0)
+                        _persist_external_profile_snapshot(db, acc, user_data=u_info)
+            except Exception:
+                pass
+        except HTTPException:
+            raise
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"无法连接原插件服务器兑换中心：{sanitize_upstream_error_text(str(exc), fallback='网络异常')[:180]}",
+            )
+
+        prof = compute_creator_profile(db, current_user, acc)
+        return {
+            "ok": True,
+            "source": "external",
+            "serverUrl": acc.external_server_url,
+            "externalUsername": prof["externalUsername"],
+            "total": len(ext_items),
+            "limit": limit,
+            "offset": offset,
+            "points": ext_points if ext_points is not None else prof["externalPoints"],
+            "items": ext_items[:limit],
+        }
 
     stmt = select(ArcadiaWorkshopEntry).where(ArcadiaWorkshopEntry.status == "published")
     if scope in ("workshop", "default_item"):
@@ -315,6 +530,7 @@ def list_arcadia_workshop(
 
     return {
         "ok": True,
+        "source": "local",
         "total": total,
         "limit": limit,
         "offset": offset,
@@ -331,12 +547,12 @@ def list_arcadia_workshop(
 
 
 @router.post("/workshop")
-def publish_arcadia_workshop_item(
+async def publish_arcadia_workshop_item(
     req: ArcadiaWorkshopCreateRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """按 arcadia-item v2 规范发布新道具到阿卡狄亚创意工坊（严格校验上游实时词库）。"""
+    """按 arcadia-item v2 规范发布新道具到阿卡狄亚创意工坊（支持原插件联机服直传与本地服）。"""
     ensure_default_workshop_seeded(db)
     acc = ensure_arcadia_user_account(db, current_user)
     vocab = get_arcadia_upstream_snapshot()["vocabulary"]
@@ -350,16 +566,7 @@ def publish_arcadia_workshop_item(
         item_type = allowed_types[-1]
     quality = req.quality.strip() if req.quality.strip() in ARCADIA_QUALITIES else "普通"
 
-    dup = db.scalar(
-        select(ArcadiaWorkshopEntry.id).where(
-            ArcadiaWorkshopEntry.entry_scope == "workshop",
-            ArcadiaWorkshopEntry.status == "published",
-            ArcadiaWorkshopEntry.name == req.name.strip(),
-        )
-    )
-    if dup is not None:
-        raise HTTPException(status_code=409, detail="工坊中已存在同名作品，请更换道具名称")
-
+    active_source = _resolve_network_source(acc, req.source)
     entry_id = f"wks_{uuid.uuid4().hex[:14]}"
     pkg = _build_v2_item_package(
         item_id=entry_id,
@@ -371,7 +578,7 @@ def publish_arcadia_workshop_item(
         point_price=req.pointPrice,
         redeem_price=req.redeemPrice,
         world_name=req.worldName.strip() or "阿卡狄亚",
-        author_name=current_user.nickname or "万界旅者",
+        author_name=acc.external_username if active_source == "external" and acc.external_username else (current_user.nickname or "万界旅者"),
         summary=req.summary.strip(),
         effects=req.effects,
         unit=req.unit.strip() or "件",
@@ -383,6 +590,57 @@ def publish_arcadia_workshop_item(
         lore_ai=req.loreAi.strip(),
         keywords=req.keywords or [req.name.strip(), item_type],
     )
+
+    if active_source == "external":
+        try:
+            res = await proxy_external_arcadia_request(
+                base_url=acc.external_server_url,
+                path="/api/worldbook/workshop",
+                method="POST",
+                token=acc.external_token,
+                body={
+                    "name": req.name.strip(),
+                    "category": "商品",
+                    "productCategory": cat,
+                    "itemType": item_type,
+                    "quality": quality,
+                    "content": json.dumps(pkg, ensure_ascii=False),
+                    "worldbookName": req.worldName.strip() or "阿卡狄亚",
+                    "enabled": True,
+                },
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"上传至原插件服务器失败：{sanitize_upstream_error_text(str(exc), fallback='网络异常')[:180]}",
+            )
+        if res.get("status") == 401:
+            raise HTTPException(status_code=401, detail="原插件服务器登录已失效，请重新登录")
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=res.get("status") or 400,
+                detail=_extract_upstream_error(res.get("data"), "上传至原插件服务器失败"),
+            )
+        up_data = res.get("data") if isinstance(res.get("data"), dict) else {}
+        up_item = up_data.get("item") if isinstance(up_data.get("item"), dict) else up_data
+        norm_list = normalize_upstream_workshop_items({"items": [up_item]}, scope="workshop", current_username=acc.external_username or "")
+        return {
+            "ok": True,
+            "source": "external",
+            "item": norm_list[0] if norm_list else up_item,
+            "profile": compute_creator_profile(db, current_user, acc),
+        }
+
+    dup = db.scalar(
+        select(ArcadiaWorkshopEntry.id).where(
+            ArcadiaWorkshopEntry.entry_scope == "workshop",
+            ArcadiaWorkshopEntry.status == "published",
+            ArcadiaWorkshopEntry.name == req.name.strip(),
+        )
+    )
+    if dup is not None:
+        raise HTTPException(status_code=409, detail="工坊中已存在同名作品，请更换道具名称")
+
     entry = ArcadiaWorkshopEntry(
         id=entry_id,
         author_user_id=current_user.id,
@@ -407,17 +665,44 @@ def publish_arcadia_workshop_item(
     db.refresh(entry)
     return {
         "ok": True,
+        "source": "local",
         "item": serialize_workshop_entry(entry, current_user_id=current_user.id),
         "profile": compute_creator_profile(db, current_user, acc),
     }
 
 
 @router.delete("/workshop/{entry_id}")
-def delete_arcadia_workshop_item(
+async def delete_arcadia_workshop_item(
     entry_id: str,
+    source: str = Query(default="auto"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    acc = ensure_arcadia_user_account(db, current_user)
+    if _resolve_network_source(acc, source) == "external":
+        try:
+            res = await proxy_external_arcadia_request(
+                base_url=acc.external_server_url,
+                path=f"/api/worldbook/workshop/{quote(entry_id, safe='')}",
+                method="DELETE",
+                token=acc.external_token,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"连接原插件服务器下架失败：{sanitize_upstream_error_text(str(exc), fallback='网络异常')[:180]}",
+            )
+        if res.get("status") == 401:
+            raise HTTPException(status_code=401, detail="原插件服务器登录已失效，请重新登录")
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=res.get("status") or 400,
+                detail=_extract_upstream_error(res.get("data"), "下架原服作品失败"),
+            )
+        return {"ok": True, "source": "external", "deletedId": entry_id}
+
     entry = db.get(ArcadiaWorkshopEntry, entry_id)
     if entry is None:
         raise HTTPException(status_code=404, detail="工坊条目不存在")
@@ -426,7 +711,7 @@ def delete_arcadia_workshop_item(
     entry.status = "removed"
     entry.updated_at = datetime.now(timezone.utc)
     db.commit()
-    return {"ok": True, "deletedId": entry_id}
+    return {"ok": True, "source": "local", "deletedId": entry_id}
 
 
 def _get_or_create_interaction(db: Session, user_id: str, entry_id: str) -> ArcadiaWorkshopInteraction:
@@ -455,12 +740,45 @@ def _get_or_create_interaction(db: Session, user_id: str, entry_id: str) -> Arca
 
 
 @router.post("/workshop/{entry_id}/vote")
-def vote_arcadia_workshop_item(
+async def vote_arcadia_workshop_item(
     entry_id: str,
     vote: str = Query(pattern="^(like|dislike)$"),
+    source: str = Query(default="auto"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    acc = ensure_arcadia_user_account(db, current_user)
+    if _resolve_network_source(acc, source) == "external":
+        try:
+            res = await proxy_external_arcadia_request(
+                base_url=acc.external_server_url,
+                path=f"/api/worldbook/workshop/{quote(entry_id, safe='')}/{vote}",
+                method="POST",
+                token=acc.external_token,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"连接原插件服务器投票失败：{sanitize_upstream_error_text(str(exc), fallback='网络异常')[:180]}",
+            )
+        if res.get("status") == 401:
+            raise HTTPException(status_code=401, detail="原插件服务器登录已失效，请重新登录")
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=res.get("status") or 400,
+                detail=_extract_upstream_error(res.get("data"), "原服投票失败"),
+            )
+        up_data = res.get("data") if isinstance(res.get("data"), dict) else {}
+        up_item = up_data.get("item") if isinstance(up_data.get("item"), dict) else {}
+        norm_list = normalize_upstream_workshop_items(
+            {"items": [up_item]} if up_item else {"items": []},
+            scope="workshop",
+            current_username=acc.external_username or "",
+        )
+        return {"ok": True, "source": "external", "item": norm_list[0] if norm_list else up_item}
+
     entry = db.get(ArcadiaWorkshopEntry, entry_id)
     if entry is None or entry.status != "published":
         raise HTTPException(status_code=404, detail="作品不存在或已下架")
@@ -486,6 +804,7 @@ def vote_arcadia_workshop_item(
     db.commit()
     return {
         "ok": True,
+        "source": "local",
         "item": serialize_workshop_entry(entry, interaction=inter, current_user_id=current_user.id),
     }
 
@@ -507,18 +826,59 @@ def toggle_arcadia_favorite(
 
 
 @router.post("/workshop/{entry_id}/collect")
-def collect_arcadia_workshop_item(
+async def collect_arcadia_workshop_item(
     entry_id: str,
     req: ArcadiaCollectRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """收录工坊道具兑换权（价格严格以服务端条目为准，SQL 原子防并发重扣与负余额，支持作者即时收益）。"""
-    _ = req  # 严禁信任客户端 free 参数，价格与是否免费一律由服务端条目决定
+    """收录工坊道具兑换权（支持原插件联机服协议透传与本地 SQL 原子防并发重扣）。"""
+    acc = ensure_arcadia_user_account(db, current_user, commit=False)
+    if _resolve_network_source(acc, req.source) == "external":
+        db.commit()
+        try:
+            res = await proxy_external_arcadia_request(
+                base_url=acc.external_server_url,
+                path=f"/api/worldbook/workshop/{quote(entry_id, safe='')}/collect",
+                method="POST",
+                token=acc.external_token,
+                body={
+                    "free": bool(req.expectedPrice == 0 and req.free),
+                    "expectedPrice": int(req.expectedPrice or 0),
+                    "ifUpdatedAt": req.ifUpdatedAt.strip() or datetime.now(timezone.utc).isoformat(),
+                },
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"连接原插件服务器收录失败：{sanitize_upstream_error_text(str(exc), fallback='网络异常')[:180]}",
+            )
+        if res.get("status") == 401:
+            raise HTTPException(status_code=401, detail="原插件服务器登录已失效，请重新登录")
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=res.get("status") or 400,
+                detail=_extract_upstream_error(res.get("data"), "原服收录兑换权失败"),
+            )
+        up_data = res.get("data") if isinstance(res.get("data"), dict) else {}
+        if isinstance(up_data.get("user"), dict):
+            _persist_external_profile_snapshot(db, acc, user_data=up_data["user"])
+        pts = up_data.get("points")
+        if pts is None and isinstance(up_data.get("user"), dict):
+            pts = up_data["user"].get("points")
+        return {
+            "ok": True,
+            "source": "external",
+            "alreadyOwned": bool(up_data.get("alreadyCollected") or up_data.get("alreadyOwned")),
+            "points": int(pts) if pts is not None else compute_creator_profile(db, current_user, acc)["externalPoints"],
+            "raw": up_data,
+        }
+
     entry = db.get(ArcadiaWorkshopEntry, entry_id)
     if entry is None or entry.status != "published":
         raise HTTPException(status_code=404, detail="作品不存在或已下架")
-    acc = ensure_arcadia_user_account(db, current_user, commit=False)
     inter = _get_or_create_interaction(db, current_user.id, entry.id)
     if inter.collected:
         db.commit()
@@ -639,13 +999,107 @@ def collect_arcadia_workshop_item(
 
 
 @router.post("/workshop/{entry_id}/redeem-to-bag")
-def redeem_arcadia_item_to_bag(
+async def redeem_arcadia_item_to_bag(
     entry_id: str,
     req: ArcadiaRedeemToBagRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """扣除单次兑换价狄隆，直接将工坊/主线道具实体兑换进当前角色会话的背包中（全链路单事务原子提交）。"""
+    """扣除单次兑换价狄隆，直接将工坊/主线道具实体兑换进当前角色会话的背包中（支持原插件联机服与本地服）。"""
+    acc = ensure_arcadia_user_account(db, current_user, commit=False)
+    if _resolve_network_source(acc, req.source) == "external":
+        ch, sess = _get_or_create_session(db, current_user, req.characterId, commit=True)
+        ext_item = req.externalItem if isinstance(req.externalItem, dict) else {}
+        item_name = str(ext_item.get("name") or f"原服道具 {entry_id[:8]}").strip()[:80]
+        scope_val = str(ext_item.get("scope") or "workshop").strip()
+        redeem_price = max(0, int(ext_item.get("redeemPrice") or 0))
+        op_id = uuid.uuid4().hex
+        redeem_body: Dict[str, Any] = {
+            "operationId": op_id,
+            "price": redeem_price,
+            "label": f"兑换实物：{item_name}"[:80],
+            "confirmDelivery": True,
+        }
+        if scope_val == "default_item":
+            redeem_body["defaultItemId"] = entry_id
+        else:
+            redeem_body["offerId"] = entry_id
+
+        try:
+            res = await proxy_external_arcadia_request(
+                base_url=acc.external_server_url,
+                path="/api/auth/redeem",
+                method="POST",
+                token=acc.external_token,
+                body=redeem_body,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"连接原插件服务器兑换失败：{sanitize_upstream_error_text(str(exc), fallback='网络异常')[:180]}",
+            )
+        if res.get("status") == 401:
+            raise HTTPException(status_code=401, detail="原插件服务器登录已失效，请重新登录")
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=res.get("status") or 400,
+                detail=_extract_upstream_error(res.get("data"), "原插件服务器扣款兑换失败"),
+            )
+        up_data = res.get("data") if isinstance(res.get("data"), dict) else {}
+        if isinstance(up_data.get("user"), dict):
+            _persist_external_profile_snapshot(db, acc, user_data=up_data["user"])
+
+        pkg = ext_item.get("package") if isinstance(ext_item.get("package"), dict) else {}
+        item_block = pkg.get("item") if isinstance(pkg.get("item"), dict) else {}
+        lore_block = pkg.get("lore") if isinstance(pkg.get("lore"), dict) else {}
+        disp_block = pkg.get("display") if isinstance(pkg.get("display"), dict) else {}
+
+        state = normalize_arcadia_session_state(getattr(sess, "arcadia_state_json", "{}"), ch, current_user)
+        chars = state.get("characters") or []
+        target_char = next(
+            (c for c in chars if req.targetRoleCharId and c.get("id") == req.targetRoleCharId),
+            chars[0] if chars else None,
+        )
+        if target_char is None:
+            raise HTTPException(status_code=400, detail="当前会话未初始化角色列表")
+
+        new_item = {
+            "id": f"itm_{uuid.uuid4().hex[:10]}",
+            "name": item_name,
+            "category": str(ext_item.get("productCategory") or "道具"),
+            "itemType": str(ext_item.get("itemType") or "特殊道具"),
+            "quality": str(ext_item.get("quality") or "普通"),
+            "quantity": int(item_block.get("quantity") or 1),
+            "unit": str(item_block.get("unit") or "件"),
+            "value": redeem_price,
+            "state": "完美",
+            "durability": 100,
+            "maxDurability": 100,
+            "slot": str(item_block.get("slot") or ""),
+            "description": str(disp_block.get("summary") or lore_block.get("mechanism_usage") or ext_item.get("summary") or ""),
+            "effects": list(item_block.get("effect") or []),
+            "origin": f"兑换自原插件联机服 · {ext_item.get('worldName') or '阿卡狄亚网络'}",
+            "locked": False,
+            "equipped": False,
+        }
+        target_char.setdefault("items", []).append(new_item)
+        state["enabled"] = True
+        sess.arcadia_state_json = json.dumps(state, ensure_ascii=False)
+        db.commit()
+        ext_pts = up_data.get("points")
+        if ext_pts is None and isinstance(up_data.get("user"), dict):
+            ext_pts = up_data["user"].get("points")
+        return {
+            "ok": True,
+            "source": "external",
+            "points": int(ext_pts) if ext_pts is not None else compute_creator_profile(db, current_user, acc)["externalPoints"],
+            "addedItem": new_item,
+            "targetCharacterName": target_char.get("name") or "",
+            "state": state,
+        }
+
     entry = db.get(ArcadiaWorkshopEntry, entry_id)
     if entry is None or entry.status != "published":
         raise HTTPException(status_code=404, detail="道具不存在或已下架")
@@ -773,16 +1227,60 @@ def redeem_arcadia_item_to_bag(
     }
 
 
-# ─────────────────────── 3. 万界频道（账号/角色/匿名实时留言与系统公告） ───────────────────────
+# ─────────────────────── 3. 万界频道（支持原插件联机服直连与墨屿本地服双模） ───────────────────────
 
 
 @router.get("/channel/messages")
-def list_arcadia_channel_messages(
+async def list_arcadia_channel_messages(
     limit: int = Query(default=50, ge=1, le=200),
+    source: str = Query(default="auto"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     acc = ensure_arcadia_user_account(db, current_user)
+    active_source = _resolve_network_source(acc, source)
+    upstream = get_arcadia_upstream_snapshot()
+
+    if active_source == "external":
+        try:
+            res = await proxy_external_arcadia_request(
+                base_url=acc.external_server_url,
+                path=f"/api/chat/messages?limit={limit}",
+                method="GET",
+                token=acc.external_token,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"连接原插件服务器万界频道失败：{sanitize_upstream_error_text(str(exc), fallback='网络异常')[:180]}",
+            )
+        if res.get("status") == 401:
+            raise HTTPException(status_code=401, detail="原插件服务器登录已失效，请重新使用账号密码登录")
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=502,
+                detail=_extract_upstream_error(res.get("data"), f"原服万界频道异常（HTTP {res.get('status')}）"),
+            )
+        data_obj = res.get("data") if isinstance(res.get("data"), dict) else {}
+        norm = normalize_upstream_chat_messages(data_obj, current_username=acc.external_username or "")
+        if norm.get("creator"):
+            _persist_external_profile_snapshot(db, acc, creator_data=norm["creator"])
+        prof = compute_creator_profile(db, current_user, acc)
+        return {
+            "ok": True,
+            "source": "external",
+            "serverUrl": acc.external_server_url,
+            "externalUsername": prof["externalUsername"],
+            "announcement": norm["announcement"] or upstream["announcement"],
+            "version": upstream["version"],
+            "points": norm["points"] if norm["points"] is not None else prof["externalPoints"],
+            "messages": norm["messages"],
+            "mutedUntil": norm.get("mutedUntil"),
+            "cooldownUntil": norm.get("cooldownUntil"),
+        }
+
     rows = db.scalars(
         select(ArcadiaChannelMessage)
         .where(ArcadiaChannelMessage.is_hidden.is_(False))
@@ -817,9 +1315,9 @@ def list_arcadia_channel_messages(
             }
         )
 
-    upstream = get_arcadia_upstream_snapshot()
     return {
         "ok": True,
+        "source": "local",
         "announcement": upstream["announcement"],
         "version": upstream["version"],
         "points": int(acc.dilong_points or 0),
@@ -828,12 +1326,78 @@ def list_arcadia_channel_messages(
 
 
 @router.post("/channel/messages")
-def post_arcadia_channel_message(
+async def post_arcadia_channel_message(
     req: ArcadiaChannelPostRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     acc = ensure_arcadia_user_account(db, current_user)
+    mode = req.identityMode.strip().lower()
+    if mode not in ("account", "character", "anonymous"):
+        mode = "character"
+    content = req.content.strip()
+    if not content:
+        raise HTTPException(status_code=400, detail="留言内容不能为空")
+
+    active_source = _resolve_network_source(acc, req.source)
+    if active_source == "external":
+        payload: Dict[str, Any] = {"content": content, "anonymous": mode == "anonymous"}
+        if mode != "anonymous":
+            if mode == "character" and req.displayName.strip():
+                payload["persona"] = req.displayName.strip()[:80]
+            if req.worldLabel.strip():
+                payload["world"] = req.worldLabel.strip()[:80]
+        try:
+            res = await proxy_external_arcadia_request(
+                base_url=acc.external_server_url,
+                path="/api/chat/messages",
+                method="POST",
+                token=acc.external_token,
+                body=payload,
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"发送至原插件服务器失败：{sanitize_upstream_error_text(str(exc), fallback='网络异常')[:180]}",
+            )
+        if res.get("status") == 401:
+            raise HTTPException(status_code=401, detail="原插件服务器登录已失效，请重新使用账号密码登录")
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=res.get("status") or 400,
+                detail=_extract_upstream_error(res.get("data"), "原插件服务器发言失败"),
+            )
+        up_data = res.get("data") if isinstance(res.get("data"), dict) else {}
+        if isinstance(up_data.get("creator"), dict):
+            _persist_external_profile_snapshot(db, acc, creator_data=up_data["creator"])
+        raw_msg = up_data.get("message") if isinstance(up_data.get("message"), dict) else {}
+        norm = normalize_upstream_chat_messages(
+            {"messages": [raw_msg] if raw_msg else [], "creator": up_data.get("creator")},
+            current_username=acc.external_username or "",
+        )
+        msg_out = (
+            norm["messages"][0]
+            if norm["messages"]
+            else {
+                "id": uuid.uuid4().hex,
+                "identityMode": mode,
+                "displayName": "匿名旅人" if mode == "anonymous" else (req.displayName.strip() or acc.external_username or "旅人"),
+                "worldLabel": "" if mode == "anonymous" else req.worldLabel.strip(),
+                "titleBadge": "",
+                "shortCode": "",
+                "activeLabel": "" if mode == "anonymous" else "刚刚活跃",
+                "content": content,
+                "isMine": True,
+                "createdAt": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        return {
+            "ok": True,
+            "source": "external",
+            "message": msg_out,
+            "profile": compute_creator_profile(db, current_user, acc),
+        }
+
     now = datetime.now(timezone.utc)
     # 发言冷却 5 秒（管理员免冷却）
     if not current_user.is_admin and acc.last_chat_at is not None:
@@ -841,13 +1405,6 @@ def post_arcadia_channel_message(
         elapsed = (now - last_dt).total_seconds()
         if elapsed < 5.0:
             raise HTTPException(status_code=429, detail=f"发言过快，请 {int(5 - elapsed) + 1} 秒后再试")
-
-    mode = req.identityMode.strip().lower()
-    if mode not in ("account", "character", "anonymous"):
-        mode = "character"
-    content = req.content.strip()
-    if not content:
-        raise HTTPException(status_code=400, detail="留言内容不能为空")
 
     profile = compute_creator_profile(db, current_user, acc)
     if mode == "anonymous":
@@ -884,6 +1441,7 @@ def post_arcadia_channel_message(
     db.refresh(msg)
     return {
         "ok": True,
+        "source": "local",
         "message": {
             "id": msg.id,
             "identityMode": msg.identity_mode,
@@ -900,7 +1458,62 @@ def post_arcadia_channel_message(
     }
 
 
-# ─────────────────────── 4. 任务领奖、称号、积分、档案与世界书导出 ───────────────────────
+# ─────────────────────── 4. 任务大厅联动接取、完成结算修改人物属性、称号、积分与归档 ───────────────────────
+
+
+@router.post("/quests/accept-from-hall")
+def accept_task_hall_to_arcadia(
+    req: ArcadiaAcceptTaskHallRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """将任务大厅规则/详细任务接取为阿卡狄亚正式委托，绑定目标人物与完成后的人物属性结算规则，并同步注入正文上下文。"""
+    ch, sess = _get_or_create_session(db, current_user, req.characterId)
+    base_state = normalize_arcadia_session_state(getattr(sess, "arcadia_state_json", "{}"), ch, current_user)
+    state, _ = hydrate_arcadia_state_from_database(db, current_user, ch, sess, base_state, force_refresh=False)
+
+    chars = state.get("characters") or []
+    target_char = next(
+        (c for c in chars if req.targetRoleCharId and c.get("id") == req.targetRoleCharId),
+        None,
+    )
+    if target_char is None:
+        # 优先默认绑定第一个非主角角色（更贴合人物养成），若无则绑定主角
+        target_char = next((c for c in chars if c.get("role") != "protagonist"), chars[0] if chars else None)
+
+    quest = infer_quest_from_task_hall(
+        task_id=req.taskId,
+        title=req.title,
+        category=req.category,
+        kind=req.kind,
+        content=req.content,
+        target_char=target_char,
+    )
+    if req.rank.strip().upper() in ARCADIA_QUEST_RANKS:
+        quest["rank"] = req.rank.strip().upper()
+    if req.rewardDilong is not None:
+        quest["rewardDilong"] = max(0, min(500, int(req.rewardDilong)))
+    if req.objectives is not None:
+        clean_objs = [str(o).strip()[:160] for o in req.objectives if str(o).strip()][:10]
+        if clean_objs:
+            quest["objectives"] = clean_objs
+    if req.rewardEffects is not None:
+        quest["rewardEffects"] = normalize_quest_reward_effects(req.rewardEffects)
+
+    norm_quest = normalize_quest_record(quest)
+    if norm_quest is None:
+        raise HTTPException(status_code=400, detail="任务标题不能为空")
+
+    state.setdefault("quests", []).insert(0, norm_quest)
+    state["enabled"] = True
+    state["injectToPrompt"] = True
+    sess.arcadia_state_json = json.dumps(state, ensure_ascii=False)
+    db.commit()
+    return {
+        "ok": True,
+        "quest": norm_quest,
+        "state": state,
+    }
 
 
 @router.post("/quests/claim")
@@ -1010,6 +1623,12 @@ def claim_arcadia_quest_reward(
     qstats["byRank"] = by_rank
     acc.quest_stats_json = json.dumps(qstats, ensure_ascii=False)
 
+    # 应用任务绑定的目标人物属性变更（好感/金钱/概览属性/技能/效果/身体/纹身/改造/物品）
+    applied_changes, target_char_name = apply_quest_reward_effects_to_state(st, target_quest)
+    target_quest["appliedChanges"] = applied_changes
+    if target_char_name and not target_quest.get("targetCharacterName"):
+        target_quest["targetCharacterName"] = target_char_name
+
     db.add(
         ArcadiaArchiveRecord(
             user_id=current_user.id,
@@ -1018,7 +1637,15 @@ def claim_arcadia_quest_reward(
             title=server_title,
             amount=reward,
             balance_after=int(acc.dilong_points or 0),
-            data_json=json.dumps({"rank": rank, "completion": req.completionMode}, ensure_ascii=False),
+            data_json=json.dumps(
+                {
+                    "rank": rank,
+                    "completion": req.completionMode,
+                    "targetCharacterName": target_char_name,
+                    "appliedChanges": applied_changes,
+                },
+                ensure_ascii=False,
+            ),
         )
     )
     _append_ledger(
@@ -1028,7 +1655,7 @@ def claim_arcadia_quest_reward(
         amount=reward,
         balance_after=int(acc.dilong_points or 0),
         label=f"任务奖励：{server_title}",
-        extra={"questId": qid, "rank": rank},
+        extra={"questId": qid, "rank": rank, "appliedChanges": applied_changes},
     )
 
     target_quest["status"] = "claimed"
@@ -1039,6 +1666,8 @@ def claim_arcadia_quest_reward(
         "ok": True,
         "alreadyClaimed": False,
         "points": int(acc.dilong_points or 0),
+        "appliedChanges": applied_changes,
+        "targetCharacterName": target_char_name,
         "profile": compute_creator_profile(db, current_user, acc),
         "state": st,
     }
@@ -1196,7 +1825,7 @@ async def save_arcadia_external_server_config(
     clean_url = req.serverUrl.strip().rstrip("/")
     if clean_url:
         try:
-            await asyncio.to_thread(validate_public_https_url, clean_url)
+            clean_url = await asyncio.to_thread(validate_public_arcadia_server_url, clean_url)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
     acc = ensure_arcadia_user_account(db, current_user)
@@ -1206,16 +1835,185 @@ async def save_arcadia_external_server_config(
     acc.external_server_url = clean_url
     if not clean_url or req.clearToken:
         acc.external_token = ""
+        acc.external_username = ""
+        acc.external_profile_json = "{}"
     elif new_token:
         acc.external_token = new_token
     elif prev_origin and next_origin and prev_origin != next_origin:
         # 切换到了不同的外部主机且未提供新令牌时，主动清空旧主机令牌防止凭据泄露给第三方服务器
         acc.external_token = ""
+        acc.external_username = ""
+        acc.external_profile_json = "{}"
     db.commit()
     return {
         "ok": True,
         "externalServerUrl": acc.external_server_url,
         "hasExternalToken": bool(acc.external_token),
+        "profile": compute_creator_profile(db, current_user, acc),
+    }
+
+
+@router.post("/external/login")
+async def arcadia_external_login_route(
+    req: ArcadiaExternalAuthRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """使用原插件服务器账号密码直连登录 ArcadiaItemWorkshop-v2/v1 服务端并持久化会话令牌。"""
+    try:
+        res = await login_external_arcadia_server(
+            server_url=req.serverUrl,
+            username=req.username,
+            password=req.password,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"连接原插件服务器失败：{sanitize_upstream_error_text(str(exc), fallback='请检查服务器地址是否可访问')[:180]}",
+        )
+    acc = ensure_arcadia_user_account(db, current_user)
+    acc.external_server_url = res["serverUrl"]
+    acc.external_token = res["token"]
+    user_obj = res.get("user") if isinstance(res.get("user"), dict) else {}
+    acc.external_username = str(user_obj.get("username") or req.username.strip())[:80]
+    acc.external_profile_json = json.dumps(user_obj, ensure_ascii=False)
+    db.commit()
+    return {
+        "ok": True,
+        "serverUrl": acc.external_server_url,
+        "username": acc.external_username,
+        "user": user_obj,
+        "health": res.get("health") or {},
+        "profile": compute_creator_profile(db, current_user, acc),
+    }
+
+
+@router.post("/external/register")
+async def arcadia_external_register_route(
+    req: ArcadiaExternalAuthRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """在原插件服务器注册账号并自动登录换取令牌。"""
+    try:
+        res = await register_external_arcadia_server(
+            server_url=req.serverUrl,
+            username=req.username,
+            password=req.password,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"注册连接原插件服务器失败：{sanitize_upstream_error_text(str(exc), fallback='网络异常')[:180]}",
+        )
+    acc = ensure_arcadia_user_account(db, current_user)
+    acc.external_server_url = res["serverUrl"]
+    acc.external_token = res["token"]
+    user_obj = res.get("user") if isinstance(res.get("user"), dict) else {}
+    acc.external_username = str(user_obj.get("username") or req.username.strip())[:80]
+    acc.external_profile_json = json.dumps(user_obj, ensure_ascii=False)
+    db.commit()
+    return {
+        "ok": True,
+        "serverUrl": acc.external_server_url,
+        "username": acc.external_username,
+        "user": user_obj,
+        "health": res.get("health") or {},
+        "profile": compute_creator_profile(db, current_user, acc),
+    }
+
+
+@router.post("/external/logout")
+async def arcadia_external_logout_route(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """退出原插件服务器登录态（保留服务器地址方便再次登录，彻底吊销并清除令牌）。"""
+    acc = ensure_arcadia_user_account(db, current_user)
+    if acc.external_server_url and acc.external_token:
+        try:
+            await proxy_external_arcadia_request(
+                base_url=acc.external_server_url,
+                path="/api/auth/logout",
+                method="POST",
+                token=acc.external_token,
+            )
+        except Exception:
+            pass
+    acc.external_token = ""
+    acc.external_username = ""
+    acc.external_profile_json = "{}"
+    db.commit()
+    return {"ok": True, "profile": compute_creator_profile(db, current_user, acc)}
+
+
+@router.get("/external/status")
+async def arcadia_external_status_route(
+    serverUrl: str = Query(default=""),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """检测原插件服务器连通性（/api/health）与当前账号登录态（/api/auth/me）。"""
+    acc = ensure_arcadia_user_account(db, current_user)
+    target_url = serverUrl.strip().rstrip("/") or (acc.external_server_url or "").strip()
+    if not target_url:
+        return {"ok": True, "configured": False, "connected": False, "serverUrl": "", "health": {}, "user": None}
+    try:
+        target_url = await asyncio.to_thread(validate_public_arcadia_server_url, target_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    health: Dict[str, Any] = {}
+    reachable = False
+    err_msg = ""
+    try:
+        h_res = await proxy_external_arcadia_request(base_url=target_url, path="/api/health", method="GET")
+        if h_res.get("ok"):
+            reachable = True
+            if isinstance(h_res.get("data"), dict):
+                health = h_res["data"]
+        else:
+            err_msg = _extract_upstream_error(h_res.get("data"), f"HTTP {h_res.get('status')}")
+    except Exception as exc:
+        err_msg = sanitize_upstream_error_text(str(exc), fallback="服务器不可达")[:160]
+
+    user_info = None
+    logged_in = False
+    if reachable and acc.external_token and target_url == (acc.external_server_url or "").strip():
+        try:
+            me_res = await proxy_external_arcadia_request(
+                base_url=target_url,
+                path="/api/auth/me",
+                method="GET",
+                token=acc.external_token,
+            )
+            if me_res.get("ok") and isinstance(me_res.get("data"), dict):
+                u = me_res["data"].get("user")
+                if isinstance(u, dict):
+                    user_info = u
+                    logged_in = True
+                    _persist_external_profile_snapshot(db, acc, user_data=u)
+        except Exception:
+            pass
+
+    return {
+        "ok": True,
+        "configured": True,
+        "reachable": reachable,
+        "connected": logged_in,
+        "serverUrl": target_url,
+        "health": health,
+        "user": user_info,
+        "error": err_msg,
+        "profile": compute_creator_profile(db, current_user, acc),
     }
 
 

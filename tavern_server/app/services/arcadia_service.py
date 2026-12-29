@@ -16,8 +16,10 @@ import asyncio
 import copy
 from datetime import datetime, timezone
 import hashlib
+import ipaddress
 import json
 import re
+import socket
 import time
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
@@ -43,6 +45,16 @@ from ..models.entities import (
     User,
     UserWorldbookDownload,
     WorldbookPackage,
+)
+from ..services.arcadia_hydration import (
+    apply_quest_reward_effects_to_state,
+    clean_card_generator_noise,
+    hydrate_arcadia_state_from_database,
+    infer_quest_from_task_hall,
+    is_non_person_card,
+    normalize_character_record,
+    normalize_quest_record,
+    normalize_world_record,
 )
 from ..services.llm_client import stream_llm_completion
 from ..services.plugin_sandbox_extras import (
@@ -684,6 +696,27 @@ def compute_creator_profile(db: Session, user: User, acc: ArcadiaUserAccount) ->
         (x for x in unlocked_titles if x["id"] == acc.active_title_id and x["unlocked"]),
         unlocked_titles[0],
     )
+    ext_profile: Dict[str, Any] = {}
+    try:
+        raw_ep = json.loads(getattr(acc, "external_profile_json", "{}") or "{}")
+        if isinstance(raw_ep, dict):
+            ext_profile = raw_ep
+    except Exception:
+        ext_profile = {}
+
+    ext_url = str(acc.external_server_url or "").strip()
+    ext_token = str(acc.external_token or "").strip()
+    ext_username = str(getattr(acc, "external_username", "") or ext_profile.get("username") or "").strip()
+    ext_connected = bool(ext_url and ext_token)
+    ext_points = _safe_int(ext_profile.get("points"), 0, 0, 999999999) if ext_connected else 0
+    ext_short_code = str(ext_profile.get("shortCode") or "").strip()
+    ext_title = str(
+        ext_profile.get("activeTitleName")
+        or (ext_profile.get("activeTitle") or {}).get("name", "")
+        if isinstance(ext_profile.get("activeTitle"), dict)
+        else ext_profile.get("activeTitle") or ""
+    ).strip()
+
     return {
         "userId": user.id,
         "nickname": user.nickname or "旅人",
@@ -702,8 +735,13 @@ def compute_creator_profile(db: Session, user: User, acc: ArcadiaUserAccount) ->
             "unranked": q_unranked,
             "byRank": by_rank,
         },
-        "externalServerUrl": acc.external_server_url or "",
-        "hasExternalToken": bool(acc.external_token),
+        "externalServerUrl": ext_url,
+        "hasExternalToken": bool(ext_token),
+        "externalUsername": ext_username,
+        "externalConnected": ext_connected,
+        "externalPoints": ext_points,
+        "externalShortCode": ext_short_code,
+        "externalTitleName": ext_title,
     }
 
 
@@ -735,73 +773,148 @@ def _append_ledger(
 
 
 def _make_default_session_state(char: Optional[Character], user: User) -> Dict[str, Any]:
-    char_name = (char.name if char is not None else "") or "主角"
-    char_title = (char.title if char is not None else "") or ""
+    char_name = clean_card_generator_noise(char.name if char is not None else "") or "主角"
+    char_title = clean_card_generator_noise(char.title if char is not None else "")
+    char_tagline = clean_card_generator_noise(char.tagline if char is not None else "")
     char_loc = (char.initial_location if char is not None else "") or "起点城镇"
     char_aff = int(getattr(char, "initial_affinity", 50) or 50) if char is not None else 50
     player_name = (user.nickname or "旅人").strip()
+    card_non_person = is_non_person_card(char)
 
     protagonist_id = "char_protagonist"
     companion_id = "char_companion"
 
-    characters: List[Dict[str, Any]] = [
+    protagonist_items = [
         {
-            "id": protagonist_id,
-            "name": player_name,
-            "role": "protagonist",
-            "title": "主角",
-            "affinity": 100,
-            "relation": "本人",
-            "location": char_loc,
-            "appearance": "",
-            "personality": "",
-            "statusTags": ["状态良好"],
-            "bio": "接入阿卡狄亚终端的万界旅者。",
-            "currency": 300,
-            "items": [
-                {
-                    "id": f"itm_{uuid.uuid4().hex[:8]}",
-                    "name": "阿卡狄亚旅者印信",
-                    "category": "纪念品",
-                    "itemType": "信物",
-                    "quality": "史诗",
-                    "quantity": 1,
-                    "unit": "枚",
-                    "value": 0,
-                    "state": "完美",
-                    "durability": 100,
-                    "maxDurability": 100,
-                    "slot": "饰品",
-                    "description": "刻有微光星环的随身纹章，记录着旅者在万界穿梭的身份与徽记。",
-                    "effects": [
-                        "终端认证：随时唤醒阿卡狄亚终端与万界频道。",
-                        "身份信物：非消耗物品，可证明万界行商资格。",
-                    ],
-                    "origin": "阿卡狄亚终端初始配发",
-                    "locked": True,
-                    "equipped": False,
-                },
+            "id": f"itm_{uuid.uuid4().hex[:8]}",
+            "name": "阿卡狄亚旅者印信",
+            "category": "纪念品",
+            "itemType": "信物",
+            "quality": "史诗",
+            "quantity": 1,
+            "unit": "枚",
+            "value": 0,
+            "state": "完美",
+            "durability": 100,
+            "maxDurability": 100,
+            "slot": "饰品",
+            "description": "刻有微光星环的随身纹章，记录着旅者在万界穿梭的身份与徽记。",
+            "effects": [
+                "终端认证：随时唤醒阿卡狄亚终端与万界频道。",
+                "身份信物：非消耗物品，可证明万界行商资格。",
             ],
-        }
+            "origin": "阿卡狄亚终端初始配发",
+            "locked": True,
+            "equipped": False,
+        },
     ]
-    if char is not None and char_name != player_name:
-        characters.append(
+
+    characters: List[Dict[str, Any]] = [
+        normalize_character_record(
             {
-                "id": companion_id,
-                "name": char_name,
-                "role": "favorite",
-                "title": char_title or "同行伙伴",
-                "affinity": char_aff,
-                "relation": "同行角色",
+                "id": protagonist_id,
+                "name": player_name,
+                "role": "protagonist",
+                "title": "主角",
+                "affinity": 100,
+                "relation": "本人",
                 "location": char_loc,
                 "appearance": "",
-                "personality": (char.tagline or "")[:180],
-                "statusTags": ["在场"],
-                "bio": (char.tagline or char.title or "")[:300],
-                "currency": 200,
-                "items": [],
-            }
+                "personality": "",
+                "statusTags": ["状态良好"],
+                "bio": "接入阿卡狄亚终端的万界旅者。",
+                "currency": 300,
+                "source": "default",
+                "overview": {
+                    "occupation": "万界旅者",
+                    "attributes": [
+                        {"id": "attr_hp", "name": "体力", "value": 100, "maxValue": 100},
+                        {"id": "attr_mp", "name": "精力", "value": 100, "maxValue": 100},
+                        {"id": "attr_charm", "name": "魅力", "value": 50, "maxValue": 100},
+                    ],
+                },
+                "skills": [
+                    {
+                        "id": "sk_terminal",
+                        "name": "阿卡狄亚终端操作",
+                        "category": "特殊",
+                        "level": "入门",
+                        "progress": 30,
+                        "description": "与阿卡狄亚控制终端建立稳定联系，可随时检索角色档案、世界全貌与随身行囊。",
+                        "locked": False,
+                    }
+                ],
+                "effects": [],
+                "body": {"condition": "状态良好", "parts": []},
+                "relations": [],
+                "tattoos": [],
+                "modifications": [],
+            },
+            0,
+            norm_items=protagonist_items,
         )
+    ]
+
+    # 只有当角色卡本身是单一真实人物卡（而非“VTB拍卖会”等场景/群像/提取器卡名）时才自动登记为同行角色
+    if char is not None and not card_non_person and char_name != player_name:
+        characters.append(
+            normalize_character_record(
+                {
+                    "id": companion_id,
+                    "name": char_name,
+                    "role": "favorite",
+                    "title": char_title or "同行伙伴",
+                    "affinity": char_aff,
+                    "relation": "同行角色",
+                    "location": char_loc,
+                    "appearance": "",
+                    "personality": char_tagline[:180],
+                    "statusTags": ["在场"],
+                    "bio": (char_tagline or char_title)[:300],
+                    "currency": 200,
+                    "source": "card",
+                },
+                1,
+                norm_items=[],
+            )
+        )
+
+    default_world = normalize_world_record(
+        {
+            "dayLabel": "第1日 10:00",
+            "region": char_loc,
+            "visibility": "公开",
+            "weather": "微风晴朗，街巷安宁",
+            "sceneDesc": f"当前位于 {char_loc}。",
+            "presentCount": len(characters),
+            "worldName": clean_card_generator_noise(char.name) if (char is not None and card_non_person) else "",
+            "factions": [],
+            "locations": [],
+            "loreEntries": [],
+            "worldEvents": [],
+        },
+        default_region=char_loc,
+        char_count=len(characters),
+    )
+
+    default_quest = normalize_quest_record(
+        {
+            "id": uuid.uuid4().hex,
+            "title": "初次接入阿卡狄亚终端",
+            "rank": "E",
+            "status": "active",
+            "rewardDilong": 50,
+            "description": "整理随身物品并在阿卡狄亚网络探索一件感兴趣的工具或信物。",
+            "objectives": ["检查随身背包与装备栏位", "在阿卡狄亚网络查看兑换中心或万界频道"],
+            "completionMode": "manual",
+            "source": "manual",
+            "targetCharacterId": protagonist_id,
+            "targetCharacterName": player_name,
+            "rewardEffects": [
+                {"type": "attribute", "name": "魅力", "delta": 2, "label": "魅力 +2"},
+            ],
+        }
+    )
 
     return {
         "enabled": False,
@@ -809,28 +922,9 @@ def _make_default_session_state(char: Optional[Character], user: User) -> Dict[s
         "injectResidentEntries": True,
         "currencyUnit": "加隆",
         "selectedCharacterId": protagonist_id,
-        "world": {
-            "dayLabel": "第1日 10:00",
-            "region": char_loc,
-            "visibility": "公开",
-            "weather": "微风晴朗，街巷安宁",
-            "sceneDesc": f"当前位于 {char_loc}。",
-            "presentCount": len(characters),
-            "factions": [],
-        },
+        "world": default_world,
         "characters": characters,
-        "quests": [
-            {
-                "id": uuid.uuid4().hex,
-                "title": "初次接入阿卡狄亚终端",
-                "rank": "E",
-                "status": "active",
-                "rewardDilong": 50,
-                "description": "整理随身物品并在阿卡狄亚网络探索一件感兴趣的工具或信物。",
-                "objectives": ["检查随身背包与装备栏位", "在阿卡狄亚网络查看兑换中心或万界频道"],
-                "completionMode": "manual",
-            }
-        ],
+        "quests": [default_quest] if default_quest is not None else [],
         "notes": "",
     }
 
@@ -852,36 +946,11 @@ def normalize_arcadia_session_state(raw: Any, char: Optional[Character], user: U
     out["currencyUnit"] = str(raw.get("currencyUnit") or "加隆").strip()[:16] or "加隆"
     out["notes"] = str(raw.get("notes") or "")[:4000]
 
-    if isinstance(raw.get("world"), dict):
-        w = raw["world"]
-        out["world"] = {
-            "dayLabel": str(w.get("dayLabel") or out["world"]["dayLabel"])[:48],
-            "region": str(w.get("region") or out["world"]["region"])[:120],
-            "visibility": str(w.get("visibility") or "公开")[:24],
-            "weather": str(w.get("weather") or "")[:120],
-            "sceneDesc": str(w.get("sceneDesc") or "")[:600],
-            "presentCount": _safe_int(w.get("presentCount"), len(raw.get("characters") or []), 0, 9999),
-            "factions": [
-                {
-                    "name": str(f.get("name") or "")[:60],
-                    "stance": str(f.get("stance") or "中立")[:32],
-                    "desc": str(f.get("desc") or "")[:240],
-                }
-                for f in (w.get("factions") or [])
-                if isinstance(f, dict) and str(f.get("name") or "").strip()
-            ][:24],
-        }
-
     if isinstance(raw.get("characters"), list) and raw["characters"]:
         norm_chars: List[Dict[str, Any]] = []
         for idx, ch in enumerate(raw["characters"][:40]):
             if not isinstance(ch, dict):
                 continue
-            cid = str(ch.get("id") or f"char_{idx + 1}").strip()[:48]
-            cname = str(ch.get("name") or f"角色 {idx + 1}").strip()[:48]
-            role = str(ch.get("role") or ("protagonist" if idx == 0 else "major")).strip()
-            if role not in ("protagonist", "favorite", "major", "minor"):
-                role = "major"
             norm_items: List[Dict[str, Any]] = []
             for j, it in enumerate((ch.get("items") or [])[:120]):
                 if not isinstance(it, dict):
@@ -922,25 +991,16 @@ def normalize_arcadia_session_state(raw: Any, char: Optional[Character], user: U
                         "equipped": bool(it.get("equipped", False)),
                     }
                 )
-            norm_chars.append(
-                {
-                    "id": cid,
-                    "name": cname,
-                    "role": role,
-                    "title": str(ch.get("title") or "").strip()[:48],
-                    "affinity": _safe_int(ch.get("affinity"), 0, -100, 999),
-                    "relation": str(ch.get("relation") or "").strip()[:48],
-                    "location": str(ch.get("location") or "").strip()[:80],
-                    "appearance": str(ch.get("appearance") or "").strip()[:300],
-                    "personality": str(ch.get("personality") or "").strip()[:300],
-                    "statusTags": [str(t).strip()[:24] for t in (ch.get("statusTags") or []) if str(t).strip()][:12],
-                    "bio": str(ch.get("bio") or "").strip()[:800],
-                    "currency": _safe_int(ch.get("currency"), 0, 0, 999999999),
-                    "items": norm_items,
-                }
-            )
+            norm_chars.append(normalize_character_record(ch, idx, norm_items=norm_items))
         if norm_chars:
             out["characters"] = norm_chars
+
+    if isinstance(raw.get("world"), dict):
+        out["world"] = normalize_world_record(
+            raw["world"],
+            default_region=out["world"]["region"],
+            char_count=len(out["characters"]),
+        )
 
     sel_cid = str(raw.get("selectedCharacterId") or "").strip()
     valid_cids = {c["id"] for c in out["characters"]}
@@ -951,29 +1011,9 @@ def normalize_arcadia_session_state(raw: Any, char: Optional[Character], user: U
         for q in raw["quests"][:60]:
             if not isinstance(q, dict):
                 continue
-            qtitle = str(q.get("title") or "").strip()[:100]
-            if not qtitle:
-                continue
-            rank = str(q.get("rank") or "E").strip().upper()
-            if rank not in ARCADIA_QUEST_RANKS:
-                rank = "E"
-            st = str(q.get("status") or "active").strip().lower()
-            if st not in ("active", "completed", "claimed", "failed"):
-                st = "active"
-            objs = q.get("objectives") or []
-            obj_list = [str(o).strip()[:160] for o in objs if str(o).strip()] if isinstance(objs, list) else []
-            norm_quests.append(
-                {
-                    "id": str(q.get("id") or uuid.uuid4().hex)[:64],
-                    "title": qtitle,
-                    "rank": rank,
-                    "status": st,
-                    "rewardDilong": _safe_int(q.get("rewardDilong"), 0, 0, 500),
-                    "description": str(q.get("description") or "").strip()[:800],
-                    "objectives": obj_list[:10],
-                    "completionMode": "system" if str(q.get("completionMode") or "") == "system" else "manual",
-                }
-            )
+            nq = normalize_quest_record(q)
+            if nq is not None:
+                norm_quests.append(nq)
         out["quests"] = norm_quests
 
     return out
@@ -998,10 +1038,31 @@ def format_arcadia_for_prompt(arcadia_state_json: str) -> Tuple[str, str]:
             if entry.get("enabled"):
                 static_parts.append(f"【{entry['name']}】\n{entry['content']}")
 
-    dyn_lines: List[str] = ["【阿卡狄亚终端 · 当前世界与随身状态（权威记录）】"]
     world = st.get("world") if isinstance(st.get("world"), dict) else {}
+    # 全量世界观概览/法则放入静态块，避免破坏 KV-Cache 并确保模型认知整个世界而不仅当前切片
     if world:
-        w_summary = " · ".join(
+        w_static_lines: List[str] = []
+        if str(world.get("worldName") or "").strip():
+            era_s = f"（{str(world.get('era') or '').strip()}）" if str(world.get("era") or "").strip() else ""
+            w_static_lines.append(f"世界名：{str(world['worldName']).strip()[:60]}{era_s}")
+        if str(world.get("overview") or "").strip():
+            w_static_lines.append(f"世界全貌：{str(world['overview']).strip()[:320]}")
+        rules = [str(r).strip() for r in (world.get("coreRules") or []) if str(r).strip()]
+        if rules:
+            w_static_lines.append("核心规则：" + "；".join(r[:80] for r in rules[:4]))
+        factions = [f for f in (world.get("factions") or []) if isinstance(f, dict) and str(f.get("name") or "").strip()]
+        if factions:
+            fac_s = "；".join(
+                f"{str(f['name'])[:24]}({str(f.get('stance') or '中立')[:12]})"
+                for f in factions[:6]
+            )
+            w_static_lines.append(f"主要势力：{fac_s}")
+        if w_static_lines:
+            static_parts.append("【阿卡狄亚世界全貌】\n" + "\n".join(w_static_lines))
+
+    dyn_lines: List[str] = ["【阿卡狄亚终端 · 当前世界、人物与随身状态（权威记录）】"]
+    if world:
+        w_summary = " / ".join(
             x
             for x in [
                 str(world.get("dayLabel") or "").strip(),
@@ -1012,9 +1073,16 @@ def format_arcadia_for_prompt(arcadia_state_json: str) -> Tuple[str, str]:
             if x
         )
         if w_summary:
-            dyn_lines.append(f"- 世界实况：{w_summary}")
+            dyn_lines.append(f"- 当前场景：{w_summary}")
         if str(world.get("sceneDesc") or "").strip():
-            dyn_lines.append(f"- 场景描述：{str(world['sceneDesc']).strip()[:200]}")
+            dyn_lines.append(f"- 场景实况：{str(world['sceneDesc']).strip()[:200]}")
+        locs = [l for l in (world.get("locations") or []) if isinstance(l, dict) and str(l.get("name") or "").strip()]
+        if len(locs) > 1:
+            loc_names = "、".join(
+                f"{str(l['name'])[:24]}{'(当前)' if l.get('isCurrent') else ''}"
+                for l in locs[:10]
+            )
+            dyn_lines.append(f"- 已知世界区域（共{len(locs)}处）：{loc_names}")
 
     unit = str(st.get("currencyUnit") or "加隆").strip()
     chars = st.get("characters") if isinstance(st.get("characters"), list) else []
@@ -1039,34 +1107,72 @@ def format_arcadia_for_prompt(arcadia_state_json: str) -> Tuple[str, str]:
             head += "｜状态：" + "、".join(str(t)[:20] for t in tags[:5])
         dyn_lines.append(head)
 
+        ov = ch.get("overview") if isinstance(ch.get("overview"), dict) else {}
+        attrs = [a for a in (ov.get("attributes") or []) if isinstance(a, dict) and str(a.get("name") or "").strip()]
+        if attrs:
+            attr_s = "，".join(f"{str(a['name'])[:16]}:{a.get('value', 0)}/{a.get('maxValue', 100)}" for a in attrs[:6])
+            dyn_lines.append(f"  - 属性：{attr_s}")
+
+        skills = [s for s in (ch.get("skills") or []) if isinstance(s, dict) and str(s.get("name") or "").strip()]
+        if skills:
+            sk_s = "；".join(f"{str(s['name'])[:20]}({str(s.get('level') or '入门')[:8]})" for s in skills[:6])
+            dyn_lines.append(f"  - 技能：{sk_s}")
+
+        effs = [e for e in (ch.get("effects") or []) if isinstance(e, dict) and str(e.get("name") or "").strip()]
+        if effs:
+            ef_s = "；".join(f"{str(e['name'])[:20]}[{str(e.get('kind') or '状态')[:8]}]" for e in effs[:6])
+            dyn_lines.append(f"  - 效果：{ef_s}")
+
+        body = ch.get("body") if isinstance(ch.get("body"), dict) else {}
+        body_bits = [
+            f"着装:{str(body['clothing'])[:60]}" if str(body.get("clothing") or "").strip() else "",
+            f"体况:{str(body['condition'])[:50]}" if str(body.get("condition") or "").strip() else "",
+        ]
+        body_bits = [b for b in body_bits if b]
+        if body_bits:
+            dyn_lines.append("  - 身体：" + "｜".join(body_bits))
+
+        tats = [t for t in (ch.get("tattoos") or []) if isinstance(t, dict) and str(t.get("name") or "").strip()]
+        if tats:
+            dyn_lines.append("  - 纹身：" + "；".join(f"{str(t['name'])[:20]}({str(t.get('part') or '')[:12]})" for t in tats[:4]))
+
+        mods = [m for m in (ch.get("modifications") or []) if isinstance(m, dict) and str(m.get("name") or "").strip()]
+        if mods:
+            dyn_lines.append("  - 改造：" + "；".join(f"{str(m['name'])[:20]}({str(m.get('part') or '')[:12]})" for m in mods[:4]))
+
         items = ch.get("items") if isinstance(ch.get("items"), list) else []
         equipped = [it for it in items if isinstance(it, dict) and it.get("equipped")]
         carried = [it for it in items if isinstance(it, dict) and not it.get("equipped")]
         if equipped:
             eq_str = "；".join(
                 f"{str(it.get('name') or '')[:32]}({str(it.get('slot') or it.get('itemType') or '')[:16]},{str(it.get('quality') or '普通')[:8]})"
-                for it in equipped[:10]
+                for it in equipped[:8]
             )
-            dyn_lines.append(f"  · 已装备：{eq_str}")
+            dyn_lines.append(f"  - 已装备：{eq_str}")
         if carried:
             bag_parts = []
-            for it in carried[:14]:
+            for it in carried[:12]:
                 eff_brief = ""
-                effs = it.get("effects") or []
-                if effs:
-                    eff_brief = f"-{str(effs[0])[:36]}"
+                eff_l = it.get("effects") or []
+                if eff_l:
+                    eff_brief = f"-{str(eff_l[0])[:36]}"
                 bag_parts.append(
                     f"{str(it.get('name') or '')[:32]}×{_safe_int(it.get('quantity'), 1, 1, 99999)}{str(it.get('unit') or '')[:8]}[{str(it.get('quality') or '普通')[:8]}{eff_brief}]"
                 )
-            dyn_lines.append("  · 随身物品：" + "；".join(bag_parts))
+            dyn_lines.append("  - 随身物品：" + "；".join(bag_parts))
 
     quests = [q for q in (st.get("quests") or []) if isinstance(q, dict) and q.get("status") == "active"]
     if quests:
-        q_str = "；".join(f"[{str(q.get('rank') or 'E')[:4]}级]{str(q.get('title') or '')[:40]}" for q in quests[:6])
-        dyn_lines.append(f"- 进行中任务：{q_str}")
+        dyn_lines.append("- 进行中委托任务：")
+        for q in quests[:5]:
+            t_char = f"[对象:{str(q.get('targetCharacterName') or '')[:20]}]" if str(q.get("targetCharacterName") or "").strip() else ""
+            objs = q.get("objectives") or []
+            obj_brief = f" 目标:{str(objs[0])[:60]}" if objs else ""
+            rule_brief = f" 规则:{str(q.get('ruleContent') or '')[:100]}" if str(q.get("ruleContent") or "").strip() else ""
+            dyn_lines.append(f"  * [{str(q.get('rank') or 'E')[:4]}级]{str(q.get('title') or '')[:44]}{t_char}{obj_brief}{rule_brief}")
 
-    static_out = "\n\n".join(static_parts)[:1500]
-    dyn_out = "\n".join(dyn_lines)[:3500]
+    static_out = "\n\n".join(static_parts)[:2200]
+    dyn_out = "\n".join(dyn_lines)[:4200]
     return static_out, dyn_out
 
 
@@ -1308,11 +1414,15 @@ async def run_arcadia_ai_edit(
             ch,
             user,
         )
+        # AI 编辑前先从记忆库/世界书做一次轻量补全，确保 AI 拥有完整世界与真实剧情人物上下文
+        current_state, _ = hydrate_arcadia_state_from_database(
+            db, user, ch, sess, current_state, force_refresh=False
+        )
         recent_rows = db.scalars(
             select(ChatMessageEntity)
             .where(ChatMessageEntity.chat_id == sess.id)
             .order_by(ChatMessageEntity.seq.desc())
-            .limit(12)
+            .limit(14)
         ).all()
         recent_lines: List[str] = []
         for r in reversed(recent_rows):
@@ -1326,6 +1436,7 @@ async def run_arcadia_ai_edit(
                 speaker = user.nickname if r.role == "user" else ch.name
                 recent_lines.append(f"{speaker}: {txt[:900]}")
 
+        memory_bundle = load_session_native_memory_bundle(db, user, character_id=ch.id)
         conn_channel, model_label, user_snap, off_snap = resolve_sandbox_llm_target(
             db,
             user,
@@ -1339,23 +1450,38 @@ async def run_arcadia_ai_edit(
             "返回的 JSON 格式必须严格为：\n"
             '{"summary": "本次修改说明(中文)", "patch": {"world": {...可选}, "characters": [...可选完整数组], "quests": [...可选完整数组]}}\n'
             "规则：\n"
-            "1. 保留现有未提及的角色、物品和任务，不要无故清空；locked=true 的物品禁止删除；\n"
-            "2. 品质 quality 只能取：普通/精良/非凡/稀有/史诗/传说/神话/禁忌；\n"
-            "3. 每件新增或修改的物品务必写清 category/itemType/quality/quantity/unit/value/state/durability(0-100)/description/effects(字符串数组)/origin；\n"
-            "4. 若未变动某字段可在 patch 中省略。"
+            "1. 保留现有未提及的角色、物品、技能、效果、身体部位、关系、纹身、改造和任务，不要无故清空；locked=true 的条目禁止删除；\n"
+            "2. 严禁把场景卡名、活动名、群像卡标题或提取器说明（如 VTB拍卖会/由小说角色卡提取器生成）当作人物！只登记剧情中真实出场的人物；\n"
+            "3. 每个人物支持 7 大模块：overview(age/gender/race/occupation/attributes数组)、skills(name/category/level/progress/description)、"
+            "effects(name/kind/intensity/duration/source/description)、body(summary/height/build/hair/eyes/clothing/condition/sensitivity/parts)、"
+            "relations(targetName/relationType/affinity/attitude/summary)、tattoos(name/part/kind/effect/description)、"
+            "modifications(name/part/kind/state/effect/description)；请尽量根据剧情与记忆库补全完整；\n"
+            "4. world 字段不仅包含当前场景(dayLabel/region/visibility/weather/sceneDesc)，还包含整个世界(worldName/era/overview/coreRules/locations/factions/loreEntries/worldEvents)；\n"
+            "5. 品质 quality 只能取：普通/精良/非凡/稀有/史诗/传说/神话/禁忌；若未变动某字段可在 patch 中省略。"
         )
         user_content_parts = [
             "【当前阿卡狄亚终端状态】\n" + json.dumps(current_state, ensure_ascii=False)[:14000],
         ]
+        if memory_bundle.get("macroSummary"):
+            user_content_parts.append("【记忆库宏观摘要】\n" + str(memory_bundle["macroSummary"])[:1800])
+        if memory_bundle.get("storyEntries"):
+            mem_brief = "\n".join(
+                f"- {e.get('title', '')}: {str(e.get('summary') or '')[:140]}"
+                for e in (memory_bundle["storyEntries"] or [])[-12:]
+                if isinstance(e, dict)
+            )
+            if mem_brief:
+                user_content_parts.append("【记忆库剧情纪要】\n" + mem_brief[:2400])
         if recent_lines:
             user_content_parts.append("【近期对话剧情】\n" + "\n".join(recent_lines)[-8000:])
         if mode == "sync_from_chat":
             user_content_parts.append(
-                "【任务】请严格根据上面的近期对话剧情，更新世界时间/地点/天气、人物在场状态与好感度、随身背包/装备变动及任务进展。"
+                "【任务】请严格根据上面的记忆库与近期对话剧情，补全真实剧情人物的 7 大信息页签（概览/技能/效果/身体/关系/纹身/改造）、"
+                "随身物品与装备、任务进展，以及整个世界的地点全图、势力、核心规则与当前场景实况。"
                 + (f"\n附加要求：{instruction.strip()}" if instruction.strip() else "")
             )
         else:
-            user_content_parts.append(f"【玩家编辑指令】\n{instruction.strip() or '检查并润色当前物品与世界状态描述'}")
+            user_content_parts.append(f"【玩家编辑指令】\n{instruction.strip() or '检查并润色当前人物、物品与全量世界状态描述'}")
 
         prompt_messages = [
             {"role": "system", "content": sys_prompt},
@@ -1421,7 +1547,7 @@ async def run_arcadia_ai_edit(
                     ChatSession.character_id == character_id,
                 )
             )
-            # 基于数据库最新快照合并补丁，防止等待模型响应期间的手动编辑/兑换被覆盖丢失
+            # 基于数据库最新快照安全合并补丁：保护已锁定条目，并阻止 AI 误将非人物卡名塞回人物列表
             latest_base = normalize_arcadia_session_state(
                 getattr(fresh_sess, "arcadia_state_json", "{}") if fresh_sess is not None else current_state,
                 fresh_ch,
@@ -1429,9 +1555,73 @@ async def run_arcadia_ai_edit(
             )
             merged = copy.deepcopy(latest_base)
             if isinstance(patch.get("world"), dict):
-                merged["world"] = {**merged.get("world", {}), **patch["world"]}
+                base_world = merged.get("world") if isinstance(merged.get("world"), dict) else {}
+                next_world = {**base_world, **patch["world"]}
+                # 保留世界表中已锁定的地点、势力与词条
+                for list_key, name_key in (("locations", "name"), ("factions", "name"), ("loreEntries", "title")):
+                    old_locked = [
+                        x for x in (base_world.get(list_key) or [])
+                        if isinstance(x, dict) and x.get("locked")
+                    ]
+                    if old_locked and isinstance(next_world.get(list_key), list):
+                        cur_names = {
+                            str(x.get(name_key) or "").strip().lower()
+                            for x in next_world[list_key]
+                            if isinstance(x, dict)
+                        }
+                        for lk in old_locked:
+                            if str(lk.get(name_key) or "").strip().lower() not in cur_names:
+                                next_world[list_key].append(lk)
+                merged["world"] = next_world
+
             if isinstance(patch.get("characters"), list) and patch["characters"]:
-                merged["characters"] = patch["characters"]
+                card_non_person = is_non_person_card(fresh_ch)
+                card_name_low = str(fresh_ch.name if fresh_ch is not None else "").strip().lower()
+                old_chars_by_id = {
+                    str(c.get("id") or ""): c
+                    for c in (latest_base.get("characters") or [])
+                    if isinstance(c, dict)
+                }
+                old_chars_by_name = {
+                    str(c.get("name") or "").strip().lower(): c
+                    for c in (latest_base.get("characters") or [])
+                    if isinstance(c, dict) and str(c.get("name") or "").strip()
+                }
+                merged_chars: List[Dict[str, Any]] = []
+                seen_ids: set[str] = set()
+                for raw_c in patch["characters"]:
+                    if not isinstance(raw_c, dict):
+                        continue
+                    rn = str(raw_c.get("name") or "").strip()
+                    if card_non_person and card_name_low and rn.lower() == card_name_low and not raw_c.get("locked"):
+                        continue
+                    old_c = old_chars_by_id.get(str(raw_c.get("id") or "")) or old_chars_by_name.get(rn.lower())
+                    if old_c is not None:
+                        c_copy = copy.deepcopy(raw_c)
+                        # 保护该人物下所有 locked=True 的子条目（物品/技能/效果/关系/纹身/改造）
+                        for sub_k in ("items", "skills", "effects", "relations", "tattoos", "modifications"):
+                            old_sub_locked = [
+                                x for x in (old_c.get(sub_k) or [])
+                                if isinstance(x, dict) and x.get("locked")
+                            ]
+                            if old_sub_locked:
+                                new_sub = list(c_copy.get(sub_k) or []) if isinstance(c_copy.get(sub_k), list) else []
+                                existing_sub_ids = {str(x.get("id") or "") for x in new_sub if isinstance(x, dict)}
+                                for lk in old_sub_locked:
+                                    if str(lk.get("id") or "") not in existing_sub_ids:
+                                        new_sub.append(lk)
+                                c_copy[sub_k] = new_sub
+                        merged_chars.append(c_copy)
+                        seen_ids.add(str(old_c.get("id") or ""))
+                    else:
+                        merged_chars.append(raw_c)
+                # 保留未被 AI 返回但已锁定的原有角色
+                for old_c in (latest_base.get("characters") or []):
+                    if isinstance(old_c, dict) and old_c.get("locked") and str(old_c.get("id") or "") not in seen_ids:
+                        merged_chars.append(old_c)
+                if merged_chars:
+                    merged["characters"] = merged_chars
+
             if isinstance(patch.get("quests"), list):
                 merged["quests"] = patch["quests"]
             merged["enabled"] = True
@@ -1459,7 +1649,75 @@ async def run_arcadia_ai_edit(
                 pass
 
 
-# ─────────────────────── 5. 可选外接官方/自建 ArcadiaItemWorkshop-v2 代理 ───────────────────────
+# ─────────────────────── 5. 外接原插件官方/自建 ArcadiaItemWorkshop-v2 服务端直连与登录 ───────────────────────
+
+
+def _is_public_ip_obj(ip_obj: Any) -> bool:
+    if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local:
+        return False
+    if ip_obj.is_multicast or ip_obj.is_reserved or ip_obj.is_unspecified:
+        return False
+    if hasattr(ip_obj, "is_global") and not ip_obj.is_global:
+        return False
+    return True
+
+
+def validate_public_arcadia_server_url(raw_url: str) -> str:
+    """校验外接阿卡狄亚原插件服务器地址：支持公网 HTTPS 与公网 HTTP（兼容原插件 v1/v2 社区服），严格拦截内网/回环 SSRF。"""
+    clean = (raw_url or "").strip().rstrip("/")
+    if not clean:
+        raise ValueError("服务器地址不能为空")
+    parsed = urlparse(clean)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("https", "http"):
+        raise ValueError("服务器地址必须以 https:// 或 http:// 开头")
+    if parsed.username or parsed.password:
+        raise ValueError("服务器地址不允许携带嵌入凭据")
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise ValueError("服务器地址缺少合法主机名")
+    if host in ("localhost", "localhost.localdomain", "ip6-localhost") or host.endswith(
+        (".local", ".internal", ".localhost", ".lan", ".home")
+    ):
+        raise ValueError("禁止连接本地或内网地址")
+
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("服务器端口号无效") from exc
+    if port is not None and (port < 1 or port > 65535):
+        raise ValueError("服务器端口号超出合法范围")
+
+    # 若主机是 IP 字面量直接判断公网性；若是域名则解析校验全部解析出的 IP 均为公网
+    try:
+        ip_lit = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        ip_lit = None
+
+    if ip_lit is not None:
+        if not _is_public_ip_obj(ip_lit):
+            raise ValueError("禁止连接私网、回环或保留 IP 地址")
+    else:
+        if scheme == "https":
+            # 复用原有公网 HTTPS 解析校验
+            validate_public_https_url(clean)
+        else:
+            try:
+                infos = socket.getaddrinfo(host, port or 80, type=socket.SOCK_STREAM)
+            except OSError as exc:
+                raise ValueError(f"无法解析外部服务器域名：{host}") from exc
+            if not infos:
+                raise ValueError(f"外部服务器域名无有效解析记录：{host}")
+            for info in infos:
+                addr_str = info[4][0]
+                try:
+                    ip_obj = ipaddress.ip_address(addr_str)
+                except ValueError as exc:
+                    raise ValueError(f"外部服务器解析结果异常：{addr_str}") from exc
+                if not _is_public_ip_obj(ip_obj):
+                    raise ValueError("禁止连接解析到内网或回环 IP 的域名")
+
+    return f"{scheme}://{parsed.netloc}"
 
 
 async def proxy_external_arcadia_request(
@@ -1470,13 +1728,9 @@ async def proxy_external_arcadia_request(
     token: str = "",
     body: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """免 CORS 安全透传至玩家配置的外部 ArcadiaItemWorkshop-v2 服务端（异步公网 HTTPS SSRF 校验 + 严格路径白名单 + 限长）。"""
+    """免 CORS 安全透传至玩家配置的外部 ArcadiaItemWorkshop-v2/v1 服务端（公网 HTTP/HTTPS SSRF 校验 + 严格路径白名单 + 限长）。"""
     raw_base = (base_url or "").strip().rstrip("/")
-    await asyncio.to_thread(validate_public_https_url, raw_base)
-    parsed_base = urlparse(raw_base)
-    if not parsed_base.scheme or not parsed_base.netloc or parsed_base.username or parsed_base.password:
-        raise ValueError("外部服务器地址格式无效")
-    clean_base = f"{parsed_base.scheme}://{parsed_base.netloc}"
+    clean_base = await asyncio.to_thread(validate_public_arcadia_server_url, raw_base)
 
     clean_method = (method or "GET").strip().upper()
     if clean_method not in {"GET", "POST", "PUT", "PATCH", "DELETE"}:
@@ -1526,6 +1780,321 @@ async def proxy_external_arcadia_request(
             except Exception:
                 payload = {"raw": raw_text[:1000]}
             return {"ok": 200 <= resp.status_code < 300, "status": resp.status_code, "data": payload}
+
+
+def _extract_upstream_error(payload: Any, fallback: str = "上游服务器返回异常") -> str:
+    if isinstance(payload, dict):
+        for k in ("error", "detail", "message"):
+            v = str(payload.get(k) or "").strip()
+            if v:
+                return v[:200]
+    return fallback
+
+
+async def login_external_arcadia_server(
+    *,
+    server_url: str,
+    username: str,
+    password: str,
+) -> Dict[str, Any]:
+    """使用原插件服务器账号密码登录 ArcadiaItemWorkshop-v2/v1 服务端并换取 Bearer 会话令牌。"""
+    clean_base = await asyncio.to_thread(validate_public_arcadia_server_url, server_url)
+    uname = username.strip()
+    if not uname or not password:
+        raise ValueError("请输入原插件服务器账号与密码")
+    res = await proxy_external_arcadia_request(
+        base_url=clean_base,
+        path="/api/auth/login",
+        method="POST",
+        body={"username": uname, "password": password},
+    )
+    data = res.get("data") if isinstance(res.get("data"), dict) else {}
+    if not res.get("ok"):
+        raise PermissionError(_extract_upstream_error(data, f"登录失败（HTTP {res.get('status')}）"))
+    token = str(data.get("token") or data.get("accessToken") or "").strip()
+    if not token:
+        raise PermissionError("原插件服务器登录成功但未返回访问令牌")
+    user_obj = data.get("user") if isinstance(data.get("user"), dict) else {}
+    if not user_obj.get("username"):
+        user_obj["username"] = uname
+    # 顺带探测一次 /api/health（失败不影响登录结果）
+    health: Dict[str, Any] = {}
+    try:
+        h_res = await proxy_external_arcadia_request(base_url=clean_base, path="/api/health", method="GET")
+        if h_res.get("ok") and isinstance(h_res.get("data"), dict):
+            health = h_res["data"]
+    except Exception:
+        pass
+    return {"ok": True, "serverUrl": clean_base, "token": token, "user": user_obj, "health": health}
+
+
+async def register_external_arcadia_server(
+    *,
+    server_url: str,
+    username: str,
+    password: str,
+) -> Dict[str, Any]:
+    """在原插件服务器注册账号；若服务端如 ArcadiaItemWorkshop-v2 返回 201 但未带 token，则自动再登录一次拿令牌。"""
+    clean_base = await asyncio.to_thread(validate_public_arcadia_server_url, server_url)
+    uname = username.strip()
+    if not uname or len(password) < 8:
+        raise ValueError("原插件服务器要求用户名 3-32 位且密码不少于 8 位")
+    res = await proxy_external_arcadia_request(
+        base_url=clean_base,
+        path="/api/auth/register",
+        method="POST",
+        body={"username": uname, "password": password},
+    )
+    data = res.get("data") if isinstance(res.get("data"), dict) else {}
+    if not res.get("ok"):
+        raise PermissionError(_extract_upstream_error(data, f"注册失败（HTTP {res.get('status')}）"))
+    token = str(data.get("token") or data.get("accessToken") or "").strip()
+    if token:
+        user_obj = data.get("user") if isinstance(data.get("user"), dict) else {"username": uname}
+        return {"ok": True, "serverUrl": clean_base, "token": token, "user": user_obj, "health": {}}
+    # v2 register 返回 201 {user} 不含 token，立刻自动登录换取 token
+    return await login_external_arcadia_server(server_url=clean_base, username=uname, password=password)
+
+
+def normalize_upstream_chat_messages(raw_payload: Dict[str, Any], *, current_username: str = "") -> Dict[str, Any]:
+    """将上游 ArcadiaItemWorkshop-v2/v1 的 /api/chat/messages 响应统一适配为墨屿终端格式。"""
+    raw_list = raw_payload.get("messages")
+    if not isinstance(raw_list, list):
+        raw_list = raw_payload.get("items")
+    if not isinstance(raw_list, list):
+        raw_list = []
+
+    messages: List[Dict[str, Any]] = []
+    for m in raw_list:
+        if not isinstance(m, dict):
+            continue
+        is_anon = bool(m.get("anonymous"))
+        persona = str(m.get("persona") or "").strip()
+        author = str(m.get("authorName") or m.get("username") or m.get("displayName") or "").strip()
+        if is_anon:
+            disp_name = "匿名旅人"
+            ident_mode = "anonymous"
+        elif persona:
+            disp_name = persona
+            ident_mode = "character"
+        else:
+            disp_name = author or "万界旅人"
+            ident_mode = "account"
+
+        title_obj = m.get("title") or m.get("titleBadge") or m.get("equippedTitle")
+        if isinstance(title_obj, dict):
+            title_badge = str(title_obj.get("name") or title_obj.get("label") or "").strip()
+        else:
+            title_badge = str(title_obj or "").strip()
+
+        short_code = str(m.get("shortCode") or m.get("authorShortCode") or m.get("code") or "").strip()
+        if short_code and not short_code.startswith("#"):
+            short_code = f"#{short_code}"
+
+        active_lbl = str(m.get("activeLabel") or "").strip()
+        if not active_lbl and not is_anon and m.get("lastActiveAt"):
+            try:
+                dt = datetime.fromisoformat(str(m["lastActiveAt"]).replace("Z", "+00:00"))
+                active_lbl = _format_relative_active(dt)
+            except Exception:
+                active_lbl = ""
+
+        messages.append(
+            {
+                "id": str(m.get("id") or uuid.uuid4().hex),
+                "identityMode": ident_mode,
+                "displayName": disp_name,
+                "worldLabel": "" if is_anon else str(m.get("world") or m.get("worldLabel") or "").strip(),
+                "titleBadge": "" if is_anon else title_badge,
+                "shortCode": "" if is_anon else short_code,
+                "activeLabel": "" if is_anon else active_lbl,
+                "content": str(m.get("content") or "").strip(),
+                "isMine": bool(m.get("isMine")) or (bool(current_username) and author.lower() == current_username.lower()),
+                "createdAt": str(m.get("createdAt") or m.get("created_at") or ""),
+            }
+        )
+
+    # 上游消息若按时间倒序返回则统一翻转为时间正序（最新在底部）
+    if len(messages) >= 2 and messages[0].get("createdAt") and messages[-1].get("createdAt"):
+        if str(messages[0]["createdAt"]) > str(messages[-1]["createdAt"]):
+            messages.reverse()
+
+    ann_raw = raw_payload.get("announcement")
+    announcement = None
+    if isinstance(ann_raw, dict) and (ann_raw.get("title") or ann_raw.get("content") or ann_raw.get("body")):
+        announcement = {
+            "version": str(ann_raw.get("version") or "原服公告"),
+            "title": str(ann_raw.get("title") or "原插件服务器公告"),
+            "body": str(ann_raw.get("content") or ann_raw.get("body") or ""),
+            "updatedAt": str(ann_raw.get("updatedAt") or ""),
+        }
+
+    creator = raw_payload.get("creator") if isinstance(raw_payload.get("creator"), dict) else {}
+    points = _safe_int(creator.get("points"), -1, -1, 999999999)
+    return {
+        "messages": messages,
+        "announcement": announcement,
+        "creator": creator,
+        "points": points if points >= 0 else None,
+        "mutedUntil": raw_payload.get("mutedUntil"),
+        "cooldownUntil": raw_payload.get("cooldownUntil"),
+    }
+
+
+def _parse_upstream_item_package(raw_entry: Dict[str, Any]) -> Dict[str, Any]:
+    """从上游 v2 worldbook/default-item 记录里解析出结构化 package（兼容 JSON content 与已展开字段）。"""
+    content = raw_entry.get("content")
+    if isinstance(content, dict):
+        return content
+    if isinstance(content, str) and content.strip():
+        s = content.strip()
+        # 尝试直接解析 JSON，或提取文本里的 JSON 块
+        try:
+            obj = json.loads(s)
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+        m = re.search(r"\{[\s\S]*\}", s)
+        if m:
+            try:
+                obj = json.loads(m.group(0))
+                if isinstance(obj, dict):
+                    return obj
+            except Exception:
+                pass
+    return {}
+
+
+def normalize_upstream_workshop_items(
+    raw_payload: Dict[str, Any],
+    *,
+    scope: str = "workshop",
+    current_username: str = "",
+) -> List[Dict[str, Any]]:
+    """将上游 /api/worldbook/workshop 或 /api/default-items 的条目标准化为墨屿兑换中心商品格式。"""
+    raw_items = raw_payload.get("items")
+    if not isinstance(raw_items, list):
+        raw_items = raw_payload.get("entries")
+    if not isinstance(raw_items, list):
+        raw_items = raw_payload.get("data") if isinstance(raw_payload.get("data"), list) else []
+
+    out: List[Dict[str, Any]] = []
+    for row in raw_items:
+        if not isinstance(row, dict):
+            continue
+        pkg = _parse_upstream_item_package(row)
+        meta = pkg.get("meta") if isinstance(pkg.get("meta"), dict) else {}
+        item_blk = pkg.get("item") if isinstance(pkg.get("item"), dict) else {}
+        disp = pkg.get("display") if isinstance(pkg.get("display"), dict) else {}
+        lore = pkg.get("lore") if isinstance(pkg.get("lore"), dict) else {}
+
+        eid = str(row.get("id") or row.get("defaultItemId") or row.get("entryId") or "").strip()
+        name = str(
+            row.get("name")
+            or item_blk.get("item_name")
+            or item_blk.get("name")
+            or meta.get("name")
+            or "未命名道具"
+        ).strip()
+        if not eid or not name:
+            continue
+
+        author_name = str(
+            row.get("authorName")
+            or row.get("author")
+            or meta.get("author")
+            or ("主线工坊" if scope == "default_item" else "原服作者")
+        ).strip()
+        cat = str(
+            row.get("productCategory")
+            or meta.get("product_category")
+            or row.get("category")
+            or item_blk.get("category")
+            or "道具"
+        ).strip()
+        item_type = str(
+            row.get("itemType")
+            or item_blk.get("item_type")
+            or meta.get("item_type")
+            or "特殊道具"
+        ).strip()
+        quality = str(
+            row.get("quality")
+            or item_blk.get("quality")
+            or meta.get("quality")
+            or "普通"
+        ).strip()
+        if quality not in ARCADIA_QUALITIES:
+            quality = "普通"
+
+        raw_tags = row.get("tags") or meta.get("tags") or []
+        tags = [str(t).strip() for t in raw_tags if str(t).strip()][:16] if isinstance(raw_tags, list) else []
+
+        point_price = _safe_int(
+            row.get("pointPrice") if row.get("pointPrice") is not None else meta.get("point_price"),
+            0,
+            0,
+            999999999,
+        )
+        redeem_price = _safe_int(
+            row.get("redeemPrice")
+            if row.get("redeemPrice") is not None
+            else (
+                row.get("price")
+                if row.get("price") is not None
+                else meta.get("redeem_price", point_price)
+            ),
+            0,
+            0,
+            999999999,
+        )
+        summary = str(
+            row.get("summary")
+            or disp.get("summary")
+            or lore.get("mechanism_usage")
+            or (str(row.get("content") or "")[:180] if not pkg else "")
+        ).strip()[:240]
+
+        my_vote = str(row.get("myVote") or row.get("viewerReaction") or "").strip()
+        if not my_vote:
+            if row.get("liked"):
+                my_vote = "like"
+            elif row.get("disliked"):
+                my_vote = "dislike"
+
+        out.append(
+            {
+                "id": eid,
+                "scope": scope,
+                "source": "external",
+                "authorUserId": str(row.get("authorId") or ""),
+                "authorName": author_name,
+                "isMine": bool(row.get("isMine")) or (bool(current_username) and author_name.lower() == current_username.lower()),
+                "name": name,
+                "productCategory": cat,
+                "itemType": item_type,
+                "quality": quality,
+                "tags": tags,
+                "pointPrice": point_price,
+                "redeemPrice": redeem_price,
+                "worldName": str(row.get("worldName") or meta.get("world_name") or "阿卡狄亚原服"),
+                "summary": summary,
+                "package": pkg,
+                "likesCount": _safe_int(row.get("likeCount") if row.get("likeCount") is not None else row.get("likesCount"), 0, 0),
+                "dislikesCount": _safe_int(row.get("dislikeCount") if row.get("dislikeCount") is not None else row.get("dislikesCount"), 0, 0),
+                "downloadsCount": _safe_int(row.get("downloadCount") if row.get("downloadCount") is not None else row.get("downloadsCount"), 0, 0),
+                "collectionsCount": _safe_int(row.get("collectCount") if row.get("collectCount") is not None else row.get("collectionsCount"), 0, 0),
+                "status": str(row.get("moderationStatus") or row.get("status") or "published"),
+                "revision": _safe_int(row.get("revision"), 1, 1),
+                "myVote": my_vote,
+                "owned": bool(row.get("collected") or row.get("owned") or scope == "default_item"),
+                "favorite": bool(row.get("favorite")),
+                "createdAt": str(row.get("createdAt") or ""),
+                "updatedAt": str(row.get("updatedAt") or ""),
+            }
+        )
+    return out
 
 
 def load_arcadia_archive_bundle(db: Session, user: User, character_id: str = "") -> Dict[str, Any]:
