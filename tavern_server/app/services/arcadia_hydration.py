@@ -652,7 +652,8 @@ def normalize_quest_reward_effects(raw_effects: Any) -> List[Dict[str, Any]]:
             elif etype == "attribute":
                 label = f"{ename} {sign}{delta}"
             elif etype == "skill":
-                label = f"技能「{ename}」{f'熟练度 {sign}{delta}' if delta else str(ef.get('level') or '入门')}"
+                sk_tail = f"熟练度 {sign}{delta}" if delta else str(ef.get("level") or "入门")
+                label = f"技能「{ename}」{sk_tail}"
             elif etype == "effect":
                 label = f"效果「{ename}」"
             elif etype == "body":
@@ -1581,7 +1582,8 @@ def hydrate_arcadia_state_from_database(
             if not world["overview"] and any(k in etitle for k in ("世界观", "背景", "简介", "总览", "世界")):
                 world["overview"] = clean_card_generator_noise(econtent)[:900]
             if any(k in etitle for k in ("规则", "法则", "体系", "货币", "禁忌", "协议", "条例")):
-                rule_line = f"{etitle}：{re.sub(r'\s+', ' ', econtent)[:140]}"
+                compact_rule = re.sub(r"\s+", " ", econtent).strip()[:140]
+                rule_line = f"{etitle}：{compact_rule}"
                 if rule_line not in world["coreRules"] and len(world["coreRules"]) < 16:
                     world["coreRules"].append(rule_line)
             continue
