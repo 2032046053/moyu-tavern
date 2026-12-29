@@ -34,6 +34,7 @@ import '../../../worldbook/presentation/widgets/worldbook_editor_dialog.dart';
 import '../../domain/chat_message.dart';
 import '../chat_controller.dart';
 import 'character_voice_sheet.dart';
+import 'memory_vault_sheet.dart';
 import 'worldline_and_group_sheets.dart';
 
 /// 右侧边缘呼出的毛玻璃「当前会话控制抽屉」
@@ -261,8 +262,15 @@ class SessionControlDrawer extends ConsumerWidget {
         final appliedPlugins =
             (data['appliedPlugins'] as List?)?.whereType<Map>().toList() ??
                 const <Map>[];
+        final vaultSummary = data['memoryVaultSummary'] as Map?;
+        final hiddenMsgsCount = (data['hiddenMessagesCount'] as num?)?.toInt() ?? 0;
         final headerLines = <String>[
-          "静态前缀 ${zones['prefix'] ?? 0} | 历史 ${zones['history'] ?? 0} | 动态 ${zones['dynamic'] ?? 0} Token | 归档 ${data['archivedCount'] ?? 0} 条",
+          "静态前缀 ${zones['prefix'] ?? 0} | 历史 ${zones['history'] ?? 0} | 动态 ${zones['dynamic'] ?? 0} Token | 归档 ${data['archivedCount'] ?? 0} 条${hiddenMsgsCount > 0 ? ' | 已压缩隐藏 $hiddenMsgsCount 楼' : ''}",
+          if (vaultSummary != null)
+            "记忆工坊：${vaultSummary['recallMode'] ?? 'hybrid'} 模式（纪要 ${vaultSummary['entryCount'] ?? 0} 条 / 本轮召回 ${vaultSummary['recalledCount'] ?? 0} 条${vaultSummary['compactContextEnabled'] == true ? ' · 紧凑窗口 ${vaultSummary['compactKeepRecentMessages'] ?? 10} 条' : ''}${((vaultSummary['reservePluginTokens'] as num?)?.toInt() ?? 0) > 0 ? ' · 插件预留 ${vaultSummary['reservePluginTokens']} tok' : ''}）",
+          if (vaultSummary != null &&
+              (vaultSummary['agentWorldbookMode'] ?? 'off') != 'off')
+            "AI 语义世界书：${vaultSummary['agentWorldbookMode']}",
           if (activePreset != null &&
               (activePreset['name']?.toString().trim().isNotEmpty ?? false))
             "生效预设：${activePreset['name']}",
@@ -1596,6 +1604,73 @@ class SessionControlDrawer extends ConsumerWidget {
               const Divider(height: 28),
 
               if (session.remoteChatId != null) ...[
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: () async {
+                      final changed = await showMemoryVaultSheet(
+                        context,
+                        chatId: session.remoteChatId!,
+                        characterName: character.name,
+                        accentColor: character.accentColor,
+                      );
+                      if (changed && context.mounted) {
+                        await ref
+                            .read(chatSessionProvider(character.id).notifier)
+                            .refreshRemoteSession();
+                      }
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: character.accentColor
+                            .withOpacityCompat(tokens.isDark ? 0.14 : 0.08),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: character.accentColor.withOpacityCompat(0.35),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.auto_awesome_motion_rounded,
+                            color: character.accentColor,
+                            size: 22,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '记忆工坊 · 上下文压缩 · 语义世界书',
+                                  style: TextStyle(
+                                    fontSize: 13.4,
+                                    fontWeight: FontWeight.w700,
+                                    color: tokens.primaryText,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  '五种召回模式 · 一键压缩旧楼适配导演插件 · AI 语义触发',
+                                  style: TextStyle(
+                                    fontSize: 11.2,
+                                    color: tokens.secondaryText,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            color: character.accentColor,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
                 ListTile(leading: const Icon(Icons.badge_outlined),
                     title: const Text('玩家身份'),
                     onTap: () => _choosePersona(context, session.remoteChatId!)),

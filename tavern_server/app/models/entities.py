@@ -61,6 +61,8 @@ class User(Base):
     discount_rate: Mapped[float] = mapped_column(Float, default=1.0)  # 1.0 = 原价，0.8 = 8 折
     # 用户独立正则工坊（SillyTavern 兼容正则列表，支持全局/单角色与展示层/提示词层分离）
     regex_scripts_json: Mapped[str] = mapped_column(Text, default="[]")
+    # 记忆工坊与 AI 语义世界书辅助模型配置（填表/召回模型、Embedding/Rerank、新对话默认召回模式）
+    memory_aux_config_json: Mapped[str] = mapped_column(Text, default="{}")
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
@@ -174,6 +176,10 @@ class ChatSession(Base):
     thinking_mode: Mapped[str] = mapped_column(String(16), default="follow")  # follow | control | disable
     reasoning_effort: Mapped[str] = mapped_column(String(16), default="")  # '' | none | minimal | low | medium | high | xhigh
     thinking_budget: Mapped[int] = mapped_column(Integer, default=-1)  # -1 = 自动随档位, 0 = 关闭, >0 = 显式 Token 预算
+    # 原生结构化记忆库配置、自定义多维表与大总结状态（P0/P1）
+    memory_db_json: Mapped[str] = mapped_column(Text, default="{}")
+    # 原生 AI 语义世界书（Agent 世界书）配置与决策日志（P2）
+    agent_worldbook_json: Mapped[str] = mapped_column(Text, default="{}")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
@@ -194,6 +200,32 @@ class ArchivedMemoryBlock(Base):
     block_index: Mapped[int] = mapped_column(Integer, primary_key=True)
     source_digest: Mapped[str] = mapped_column(String(64))
     summary: Mapped[str] = mapped_column(Text)
+
+
+class ChatMemoryEntry(Base):
+    """原生结构化剧情纪要表（支持五种召回模式、隐藏召回标签、共现实体图谱、向量缓存与人工锁定）。"""
+
+    __tablename__ = "chat_memory_entries"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True, default=lambda: _uuid("mem"))
+    chat_id: Mapped[str] = mapped_column(
+        String(48), ForeignKey("chat_sessions.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    worldline_id: Mapped[str] = mapped_column(String(48), default="wl_main", index=True)
+    entry_index: Mapped[int] = mapped_column(Integer, default=1, index=True)
+    source_start_seq: Mapped[int] = mapped_column(Integer, default=0)
+    source_end_seq: Mapped[int] = mapped_column(Integer, default=0)
+    title: Mapped[str] = mapped_column(String(160), default="剧情纪要")
+    summary: Mapped[str] = mapped_column(Text, default="")
+    recall_tags_json: Mapped[str] = mapped_column(Text, default="[]")
+    entities_json: Mapped[str] = mapped_column(Text, default="[]")
+    importance: Mapped[int] = mapped_column(Integer, default=3)  # 1~5
+    locked: Mapped[bool] = mapped_column(Boolean, default=False)
+    archived_in_macro: Mapped[bool] = mapped_column(Boolean, default=False)
+    embedding_json: Mapped[str] = mapped_column(Text, default="")
+    embedding_model: Mapped[str] = mapped_column(String(120), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
 class ChatMessageEntity(Base):

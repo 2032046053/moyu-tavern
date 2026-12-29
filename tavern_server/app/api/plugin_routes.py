@@ -38,6 +38,13 @@ from ..core.security import (
     decode_plugin_sandbox_token,
     get_current_user,
 )
+from ..engine.memory_vault import (
+    clean_story_text_for_extraction,
+    format_memory_entries_for_prompt,
+    normalize_memory_db_config,
+    serialize_memory_entry,
+)
+from ..engine.model_context import estimate_messages_tokens
 from ..engine.ny_bagu_engine import merge_protected_ny_bagu_stats
 from ..engine.plugin_engine import (
     BUILTIN_PLUGIN_TEMPLATES,
@@ -77,6 +84,12 @@ from ..models.entities import (
     WorldbookPackage,
 )
 from ..services import chatgpt_plan, gemini_plan
+from ..services.memory_service import (
+    get_active_worldline_id,
+    load_session_memory_entries,
+    set_messages_hidden_by_ids,
+    set_messages_hidden_state,
+)
 from ..services.llm_client import resolve_llm_credentials, stream_llm_completion
 from ..services.wallet_holds import release_hold, reserve
 from ..workers.generation_hub import OfficialModelSnapshot, generation_hub
@@ -146,6 +159,14 @@ class SandboxChatMessagesPatchRequest(BaseModel):
     updates: List[Dict[str, Any]] = Field(default_factory=list)
 
 
+class SandboxHideRangeRequest(BaseModel):
+    characterId: str = Field(min_length=1, max_length=64)
+    start: int = Field(default=0, ge=0)
+    end: int = Field(default=0, ge=0)
+    unhide: bool = False
+    messageIds: Optional[List[str]] = None
+
+
 class InstallPluginTemplateRequest(BaseModel):
     templateId: str = Field(min_length=1, max_length=80)
 
@@ -190,6 +211,8 @@ class SandboxGenerateRawRequest(BaseModel):
     characterId: str = ""
     includeHistory: bool = False
     stripThinking: bool = True
+    compactHistory: bool = True
+    maxContextTokens: Optional[Any] = None
     model: Optional[str] = None
 
 
@@ -362,7 +385,7 @@ def _normalize_sandbox_generate_messages(
         if not parsed or parsed[-1].get("content") != prompt_text:
             parsed.append({"role": "user", "content": prompt_text})
 
-    # 若调用方请求包含当前会话上下文（例如 generateQuietPrompt），自动插入当前角色设定与近期历史
+    # 若调用方请求包含当前会话上下文（例如 generateQuietPrompt / 导演插件），自动插入当前角色近期未隐藏历史 + 记忆摘要
     if req.includeHistory and req.characterId.strip():
         ch = db.get(Character, req.characterId.strip())
         if ch is not None and (ch.is_official or ch.owner_id == user.id):
@@ -373,14 +396,32 @@ def _normalize_sandbox_generate_messages(
                 )
             )
             history_msgs: List[Dict[str, str]] = []
+            vault_preface = ""
             if sess is not None:
+                mdb_cfg = normalize_memory_db_config(getattr(sess, "memory_db_json", "{}"))
+                keep_hist_limit = (
+                    int(mdb_cfg["compactKeepRecentMessages"])
+                    if mdb_cfg.get("compactContextEnabled")
+                    else 24
+                )
                 rows = db.scalars(
                     select(ChatMessageEntity)
                     .where(ChatMessageEntity.chat_id == sess.id)
                     .order_by(ChatMessageEntity.seq.desc())
-                    .limit(18)
+                    .limit(max(24, keep_hist_limit * 2))
                 ).all()
+                visible_rows = []
                 for row in reversed(rows):
+                    try:
+                        meta = json.loads(getattr(row, "meta_json", "{}") or "{}")
+                        if isinstance(meta, dict) and meta.get("is_hidden"):
+                            continue
+                    except Exception:
+                        pass
+                    visible_rows.append(row)
+                if len(visible_rows) > keep_hist_limit:
+                    visible_rows = visible_rows[-keep_hist_limit:]
+                for row in visible_rows:
                     try:
                         branches = json.loads(row.branches_json or '[""]')
                         if not isinstance(branches, list) or not branches:
@@ -389,18 +430,32 @@ def _normalize_sandbox_generate_messages(
                         txt = str(branches[idx] or "").strip()
                     except Exception:
                         txt = ""
+                    if req.compactHistory:
+                        txt = clean_story_text_for_extraction(txt)
                     if not txt or txt == "（已中断生成）":
                         continue
                     history_msgs.append(
                         {
                             "role": "user" if row.role == "user" else "assistant",
-                            "content": txt[:4000],
+                            "content": txt[:3200],
                         }
                     )
-            if history_msgs:
+                # 当存在已隐藏旧楼层或结构化记忆库时，把精炼纪要前置喂给导演插件避免失忆
+                wl_id = get_active_worldline_id(sess)
+                v_entries = [
+                    serialize_memory_entry(r)
+                    for r in load_session_memory_entries(db, sess.id, wl_id)[-15:]
+                ]
+                vault_preface = format_memory_entries_for_prompt(
+                    v_entries,
+                    macro_summary=mdb_cfg.get("macroSummary", ""),
+                    mode_label="压缩记忆前情",
+                )
+            if history_msgs or vault_preface:
                 sys_head = [m for m in parsed if m["role"] == "system"]
                 non_sys = [m for m in parsed if m["role"] != "system"]
-                parsed = [*sys_head, *history_msgs, *non_sys]
+                preface_list = [{"role": "system", "content": vault_preface[:6000]}] if vault_preface else []
+                parsed = [*sys_head, *preface_list, *history_msgs, *non_sys]
 
     sys_prompt = str(req.systemPrompt or req.system_prompt or "").strip()
     if sys_prompt:
@@ -429,8 +484,11 @@ def _normalize_sandbox_generate_messages(
     if not parsed:
         raise HTTPException(status_code=400, detail="缺少有效的提示词内容")
 
-    # 保护总字符规模上限（240k 字符，兼顾长世界绘卷与安全防滥用）
+    # 保护总字符与 Token 规模上限（支持导演插件自定义 maxContextTokens 主动压缩上下文）
+    max_ctx_tokens = _coerce_opt_int(req.maxContextTokens)
     max_total_chars = 240_000
+    if max_ctx_tokens is not None and max_ctx_tokens >= 1024:
+        max_total_chars = min(max_total_chars, max(2000, int(max_ctx_tokens * 2.0)))
     total_chars = sum(len(m["content"]) for m in parsed)
     if total_chars > max_total_chars:
         kept: List[Dict[str, str]] = []
@@ -2225,6 +2283,7 @@ def _build_sandbox_state_payload(
     active_preset_id = (getattr(user, "default_preset_id", "") or "").strip() or "preset_default"
     recent_chat: List[Dict[str, Any]] = []
     bound_wb_ids: List[str] = []
+    session_max_context = 128000
     if character_id:
         ch = db.get(Character, character_id)
         if ch is not None and (ch.is_official or ch.owner_id == user.id):
@@ -2247,6 +2306,8 @@ def _build_sandbox_state_payload(
                 )
             )
             if sess is not None:
+                if int(getattr(sess, "context_limit_tokens", 0) or 0) > 0:
+                    session_max_context = int(sess.context_limit_tokens)
                 if (sess.preset_id or "").strip():
                     active_preset_id = sess.preset_id.strip()
                 try:
@@ -2257,7 +2318,7 @@ def _build_sandbox_state_payload(
                                 bound_wb_ids.append(str(b["worldbookId"]))
                 except Exception:
                     pass
-                chat_limit = 20 if for_host_boot else 40
+                chat_limit = 60 if for_host_boot else 160
                 rows = db.scalars(
                     select(ChatMessageEntity)
                     .where(ChatMessageEntity.chat_id == sess.id)
@@ -2276,6 +2337,11 @@ def _build_sandbox_state_payload(
                         branches_str = [""]
                         idx = 0
                         text = ""
+                    try:
+                        meta_obj = json.loads(getattr(row, "meta_json", "{}") or "{}")
+                        is_hidden = bool(isinstance(meta_obj, dict) and meta_obj.get("is_hidden", False))
+                    except Exception:
+                        is_hidden = False
                     if for_host_boot:
                         trimmed_text = text[:6000]
                         recent_chat.append(
@@ -2284,7 +2350,8 @@ def _build_sandbox_state_payload(
                                 "seq": int(row.seq or 0),
                                 "name": user.nickname if row.role == "user" else char_name,
                                 "is_user": row.role == "user",
-                                "is_system": False,
+                                "is_system": is_hidden,
+                                "is_hidden": is_hidden,
                                 "mes": trimmed_text,
                                 "swipes": [trimmed_text],
                                 "swipe_id": 0,
@@ -2298,7 +2365,8 @@ def _build_sandbox_state_payload(
                                 "seq": int(row.seq or 0),
                                 "name": user.nickname if row.role == "user" else char_name,
                                 "is_user": row.role == "user",
-                                "is_system": False,
+                                "is_system": is_hidden,
+                                "is_hidden": is_hidden,
                                 "mes": text,
                                 "swipes": branches_str,
                                 "swipe_id": idx,
@@ -2393,6 +2461,7 @@ def _build_sandbox_state_payload(
         "chatMetadata": chat_metadata,
         "hooks": hooks_obj,
         "chat": recent_chat,
+        "maxContext": session_max_context,
     }
 
 
@@ -4898,8 +4967,49 @@ def _render_sandbox_host_html(
           persistState({{ hooks: {{ slashCommands: registeredCommands }}, mergeHooks: true }}).catch(() => {{}});
         }}
       }},
+      hideChatMessageRange: async (start, end, unhide = false) => {{
+        if (!INITIAL.characterId) return false;
+        const chatArr = stContext.chat || [];
+        const total = chatArr.length;
+        if (!total) return false;
+        let a = Number.isFinite(Number(start)) ? Math.floor(Number(start)) : 0;
+        let b = Number.isFinite(Number(end)) ? Math.floor(Number(end)) : a;
+        if (a < 0) a = Math.max(0, total + a);
+        if (b < 0) b = Math.max(0, total + b);
+        const lo = Math.max(0, Math.min(a, b));
+        const hi = Math.min(total - 1, Math.max(a, b));
+        const hideFlag = !Boolean(unhide);
+        const targetIds = [];
+        for (let i = lo; i <= hi; i++) {{
+          if (chatArr[i]) {{
+            chatArr[i].is_hidden = hideFlag;
+            chatArr[i].is_system = hideFlag;
+            if (chatArr[i].id) targetIds.push(String(chatArr[i].id));
+          }}
+        }}
+        const resp = await fetch('./chat/hide-range?stoken=' + encodeURIComponent(STOKEN), {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json', 'X-Plugin-Sandbox-Token': STOKEN }},
+          body: JSON.stringify({{ characterId: INITIAL.characterId, start: lo, end: hi, unhide: Boolean(unhide), messageIds: targetIds.length ? targetIds : undefined }}),
+        }});
+        if (resp.ok) {{
+          notifyParent('chat_mutated', {{ hiddenRange: [lo, hi], unhide: Boolean(unhide) }});
+          eventSource.emit(event_types.CHAT_CHANGED, INITIAL.characterId);
+        }}
+        return resp.ok;
+      }},
       executeSlashCommandsWithOptions: async (cmd) => {{
-        notifyParent('slash_command', {{ command: String(cmd || '') }});
+        const rawCmd = String(cmd || '').trim();
+        const hideMatch = rawCmd.match(/^\\/(hide|unhide)(?:\\s+(-?\\d+)(?:\\s*-\\s*(-?\\d+))?)?/i);
+        if (hideMatch) {{
+          const isUnhide = hideMatch[1].toLowerCase() === 'unhide';
+          const total = (stContext.chat || []).length;
+          const a = hideMatch[2] !== undefined ? parseInt(hideMatch[2], 10) : 0;
+          const b = hideMatch[3] !== undefined ? parseInt(hideMatch[3], 10) : (hideMatch[2] !== undefined ? a : Math.max(0, total - 1));
+          await stContext.hideChatMessageRange(a, b, isUnhide);
+          return {{ pipe: '' }};
+        }}
+        notifyParent('slash_command', {{ command: rawCmd }});
         return {{ pipe: '' }};
       }},
       renderExtensionTemplateAsync: async (extPath, tplName) => {{
@@ -5260,19 +5370,23 @@ def _render_sandbox_host_html(
           }}
         }}
         const roleFilter = String(opts?.role || 'all').toLowerCase();
+        const hideState = String(opts?.hide_state || 'all').toLowerCase();
         const includeSwipes = Boolean(opts?.include_swipes);
         const out = [];
         for (let i = startIdx; i <= endIdx; i++) {{
           const m = chatArr[i];
           if (!m) continue;
-          const role = m.is_system ? 'system' : (m.is_user ? 'user' : 'assistant');
+          const isHidden = Boolean(m.is_hidden || m.is_system);
+          if (hideState === 'hidden' && !isHidden) continue;
+          if (hideState === 'unhidden' && isHidden) continue;
+          const role = m.is_user ? 'user' : 'assistant';
           if (roleFilter !== 'all' && roleFilter !== role) continue;
           const rec = {{
             message_id: i,
             id: m.id || String(i),
             name: m.name || '',
             role,
-            is_hidden: false,
+            is_hidden: isHidden,
             message: m.mes || '',
           }};
           if (includeSwipes) {{
@@ -5293,12 +5407,23 @@ def _render_sandbox_host_html(
           const target = Number.isInteger(idx) && chatArr[idx] ? chatArr[idx] : null;
           const msgId = u.id || target?.id || '';
           const nextText = typeof u.message === 'string' ? u.message : (typeof u.mes === 'string' ? u.mes : null);
-          if (msgId && nextText !== null) {{
-            payloadUpdates.push({{ id: msgId, message: nextText }});
+          const hasHidden = typeof u.is_hidden === 'boolean' || typeof u.is_system === 'boolean';
+          const nextHidden = typeof u.is_hidden === 'boolean' ? u.is_hidden : Boolean(u.is_system);
+          if (msgId && (nextText !== null || hasHidden)) {{
+            const patchObj = {{ id: msgId }};
+            if (nextText !== null) patchObj.message = nextText;
+            if (hasHidden) patchObj.is_hidden = nextHidden;
+            payloadUpdates.push(patchObj);
             if (target) {{
-              target.mes = nextText;
-              if (Array.isArray(target.swipes) && typeof target.swipe_id === 'number') {{
-                target.swipes[target.swipe_id] = nextText;
+              if (nextText !== null) {{
+                target.mes = nextText;
+                if (Array.isArray(target.swipes) && typeof target.swipe_id === 'number') {{
+                  target.swipes[target.swipe_id] = nextText;
+                }}
+              }}
+              if (hasHidden) {{
+                target.is_hidden = nextHidden;
+                target.is_system = nextHidden;
               }}
             }}
           }}
@@ -6433,7 +6558,7 @@ export const name2 = rt.stContext.name2;
 export const chat_metadata = rt.stContext.chatMetadata;
 export const main_api = 'openai';
 export const online_status = 'online';
-export const max_context = 128000;
+export const max_context = Number(rt.INITIAL?.maxContext || 128000);
 export const amount_gen = 2048;
 export const is_send_press = false;
 export const streamingProcessor = null;
@@ -6475,7 +6600,8 @@ export const getCharacterCardFields = () => {
 };
 export const getChatTranscript = () => (rt.stContext.chat || []).map(m => `${m.name || ''}: ${m.mes || ''}`).join('\n');
 export const appendMediaToMessage = () => {};
-export const hideChatMessageRange = async () => {};
+export const hideChatMessageRange = async (start, end, unhide = false) => rt.stContext.hideChatMessageRange(start, end, unhide);
+export const unhideChatMessageRange = async (start, end) => rt.stContext.hideChatMessageRange(start, end, true);
 export const is_group_generating = false;
 export const selected_group = null;
 export const token = '';
@@ -7233,7 +7359,8 @@ def sandbox_create_worldbook(
 def sandbox_get_chat_messages(
     plugin_id: str,
     characterId: str = Query(min_length=1, max_length=64),
-    limit: int = Query(default=60, ge=1, le=120),
+    limit: int = Query(default=120, ge=1, le=500),
+    hideState: str = Query(default="all"),  # all | hidden | unhidden
     stoken: Optional[str] = Query(default=None),
     x_plugin_sandbox_token: Optional[str] = Header(default=None, alias="X-Plugin-Sandbox-Token"),
     moyu_plg_stoken: Optional[str] = Cookie(default=None, alias=_SANDBOX_COOKIE_NAME),
@@ -7248,7 +7375,7 @@ def sandbox_get_chat_messages(
     )
     ch = db.get(Character, characterId.strip())
     if ch is None or (not ch.is_official and ch.owner_id != user.id):
-        return {"chat": []}
+        return {"chat": [], "hiddenCount": 0}
     sess = db.scalar(
         select(ChatSession).where(
             ChatSession.user_id == user.id,
@@ -7256,7 +7383,7 @@ def sandbox_get_chat_messages(
         )
     )
     if sess is None:
-        return {"chat": []}
+        return {"chat": [], "hiddenCount": 0}
     rows = db.scalars(
         select(ChatMessageEntity)
         .where(ChatMessageEntity.chat_id == sess.id)
@@ -7264,6 +7391,8 @@ def sandbox_get_chat_messages(
         .limit(limit)
     ).all()
     chat_items: List[Dict[str, Any]] = []
+    hidden_count = 0
+    hs = (hideState or "all").strip().lower()
     for row in reversed(rows):
         try:
             branches = json.loads(row.branches_json or '[""]')
@@ -7272,20 +7401,82 @@ def sandbox_get_chat_messages(
         except Exception:
             branches_str = [""]
             idx = 0
+        try:
+            meta_obj = json.loads(getattr(row, "meta_json", "{}") or "{}")
+            is_hidden = bool(isinstance(meta_obj, dict) and meta_obj.get("is_hidden", False))
+        except Exception:
+            is_hidden = False
+        if is_hidden:
+            hidden_count += 1
+        if hs == "hidden" and not is_hidden:
+            continue
+        if hs == "unhidden" and is_hidden:
+            continue
         chat_items.append(
             {
                 "id": row.id,
                 "seq": int(row.seq or 0),
                 "name": user.nickname if row.role == "user" else ch.name,
                 "is_user": row.role == "user",
-                "is_system": False,
+                "is_system": is_hidden,
+                "is_hidden": is_hidden,
                 "mes": branches_str[idx],
                 "swipes": branches_str,
                 "swipe_id": idx,
                 "send_date": row.created_at.isoformat() if row.created_at else "",
             }
         )
-    return {"chat": chat_items}
+    return {"chat": chat_items, "hiddenCount": hidden_count}
+
+
+@router.post("/sandbox/{plugin_id}/chat/hide-range")
+def sandbox_hide_chat_message_range(
+    plugin_id: str,
+    req: SandboxHideRangeRequest,
+    stoken: Optional[str] = Query(default=None),
+    x_plugin_sandbox_token: Optional[str] = Header(default=None, alias="X-Plugin-Sandbox-Token"),
+    moyu_plg_stoken: Optional[str] = Cookie(default=None, alias=_SANDBOX_COOKIE_NAME),
+    db: Session = Depends(get_db),
+):
+    """允许沙盒插件（如导演插件 / 总结脚本）真实隐藏或恢复指定楼层区间，联动主聊天压缩上下文。"""
+    plugin, user, _ = _require_sandbox_plugin(
+        db,
+        plugin_id,
+        stoken_query=stoken,
+        stoken_header=x_plugin_sandbox_token,
+        stoken_cookie=moyu_plg_stoken,
+    )
+    sess = db.scalar(
+        select(ChatSession).where(
+            ChatSession.user_id == user.id,
+            ChatSession.character_id == req.characterId.strip(),
+        )
+    )
+    if sess is None:
+        raise HTTPException(status_code=404, detail="当前角色暂无会话")
+    if req.messageIds:
+        res = set_messages_hidden_by_ids(
+            db,
+            sess,
+            message_ids=req.messageIds[:500],
+            hidden=not req.unhide,
+        )
+    else:
+        res = set_messages_hidden_state(
+            db,
+            sess,
+            start_index=req.start,
+            end_index=req.end,
+            hidden=not req.unhide,
+            by_seq=False,
+        )
+    plugin.logs_json = append_plugin_log_entry(
+        plugin.logs_json,
+        stage="chat_hide",
+        message=f"沙盒脚本{'恢复' if req.unhide else '隐藏'}楼层 {req.start}-{req.end}（变更 {res['updated']} 条，当前隐藏 {res['hiddenCount']} 条）",
+    )
+    db.commit()
+    return {"ok": True, **res}
 
 
 @router.patch("/sandbox/{plugin_id}/chat/messages")
@@ -7313,27 +7504,40 @@ def sandbox_patch_chat_messages(
     if sess is None:
         raise HTTPException(status_code=404, detail="当前角色暂无可编辑会话")
     updated_count = 0
-    for item in req.updates[:20]:
+    for item in req.updates[:50]:
         if not isinstance(item, dict):
             continue
         mid = str(item.get("id") or "").strip()
         text = item.get("message")
-        if not mid or not isinstance(text, str):
+        has_hidden = isinstance(item.get("is_hidden"), bool) or isinstance(item.get("is_system"), bool)
+        if not mid or (not isinstance(text, str) and not has_hidden):
             continue
         msg = db.get(ChatMessageEntity, mid)
         if msg is None or msg.chat_id != sess.id:
             continue
-        try:
-            branches = json.loads(msg.branches_json or '[""]')
-            if not isinstance(branches, list) or not branches:
+        if isinstance(text, str):
+            try:
+                branches = json.loads(msg.branches_json or '[""]')
+                if not isinstance(branches, list) or not branches:
+                    branches = [""]
+            except Exception:
                 branches = [""]
-        except Exception:
-            branches = [""]
-        idx = max(0, min(int(msg.active_branch_index or 0), len(branches) - 1))
-        branches[idx] = text[:32000]
-        msg.branches_json = json.dumps(branches, ensure_ascii=False)
+            idx = max(0, min(int(msg.active_branch_index or 0), len(branches) - 1))
+            branches[idx] = text[:32000]
+            msg.branches_json = json.dumps(branches, ensure_ascii=False)
+        if has_hidden:
+            next_hidden = item["is_hidden"] if isinstance(item.get("is_hidden"), bool) else bool(item.get("is_system"))
+            try:
+                meta_obj = json.loads(getattr(msg, "meta_json", "{}") or "{}")
+                if not isinstance(meta_obj, dict):
+                    meta_obj = {}
+            except Exception:
+                meta_obj = {}
+            meta_obj["is_hidden"] = bool(next_hidden)
+            msg.meta_json = json.dumps(meta_obj, ensure_ascii=False)
         updated_count += 1
     if updated_count:
+        sess.memory_version += 1
         plugin.logs_json = append_plugin_log_entry(
             plugin.logs_json,
             stage="chat_edit",

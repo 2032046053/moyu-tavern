@@ -36,6 +36,7 @@ import 'widgets/chat_rp_tools_sheets.dart';
 import 'widgets/cinematic_reveal_widgets.dart';
 import 'widgets/context_compiler_and_state_sheets.dart';
 import 'widgets/galgame_theater_stage.dart';
+import 'widgets/memory_vault_sheet.dart';
 import 'widgets/message_item.dart';
 import 'widgets/regex_workshop_sheet.dart';
 import 'widgets/session_control_drawer.dart';
@@ -1368,6 +1369,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                 );
                               } else if (v == 'card_status_hud') {
                                 unawaited(openCardStatusHud());
+                              } else if (v == 'memory_vault' &&
+                                  session.remoteChatId != null) {
+                                final changed = await showMemoryVaultSheet(
+                                  context,
+                                  chatId: session.remoteChatId!,
+                                  characterName: activeChar.name,
+                                  accentColor: activeChar.accentColor,
+                                );
+                                if (changed && context.mounted) {
+                                  await controller.refreshRemoteSession();
+                                }
                               } else if (v == 'regex_workshop') {
                                 showRegexWorkshopDialog(
                                   context: context,
@@ -1530,6 +1542,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                   label: '角色状态栏与卡内扩展',
                                   tint: const Color(0xFFFB7299),
                                 ),
+                                if (session.remoteChatId != null)
+                                  buildToolItem(
+                                    value: 'memory_vault',
+                                    icon: Icons.auto_awesome_motion_rounded,
+                                    label: '记忆工坊 · 压缩上下文（导演适配）',
+                                    tint: const Color(0xFF8B5CF6),
+                                  ),
                                 buildToolItem(
                                   value: 'regex_workshop',
                                   icon: Icons.find_replace_rounded,

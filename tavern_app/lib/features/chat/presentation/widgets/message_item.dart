@@ -626,7 +626,8 @@ class ChatMessageItem extends StatelessWidget {
                           (message.pluginCleanReport?.shouldShowBadge ?? false) ||
                           message.worldbookHits.isNotEmpty ||
                           message.memoryHits.isNotEmpty ||
-                          message.storyStateDiff.isNotEmpty))
+                          message.storyStateDiff.isNotEmpty ||
+                          message.isHidden))
                     Padding(
                       padding: const EdgeInsets.only(top: 8),
                       child: Wrap(
@@ -701,6 +702,39 @@ class ChatMessageItem extends StatelessWidget {
                               diffs: message.storyStateDiff,
                               accentColor: _effectiveSpeakerAccent,
                               onTap: onOpenStoryState,
+                            ),
+                          if (message.isHidden)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.blueGrey.withOpacityCompat(0.18),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: Colors.blueGrey.withOpacityCompat(0.35),
+                                ),
+                              ),
+                              child: const Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.compress_rounded,
+                                    size: 12.5,
+                                    color: Colors.blueGrey,
+                                  ),
+                                  SizedBox(width: 4),
+                                  Text(
+                                    '已压缩入记忆',
+                                    style: TextStyle(
+                                      fontSize: 10.8,
+                                      fontWeight: FontWeight.w600,
+                                      color: Colors.blueGrey,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                         ],
                       ),

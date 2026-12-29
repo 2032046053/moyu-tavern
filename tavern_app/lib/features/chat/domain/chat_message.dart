@@ -102,6 +102,16 @@ class MemoryHitItem {
 
   String get sourceLabel {
     switch (source) {
+      case 'vault_hybrid':
+        return '混合算法召回';
+      case 'vault_classic':
+        return '经典表格记忆';
+      case 'vault_vector':
+        return '向量语义召回';
+      case 'vault_llm_logic':
+        return 'LLM逻辑召回';
+      case 'vault_crossfire':
+        return '交火高精度召回';
       case 'semantic':
         return '语义召回';
       case 'keyword':
@@ -289,6 +299,7 @@ class ChatMessage {
     required this.branches,
     this.activeBranchIndex = 0,
     this.isStreaming = false,
+    this.isHidden = false,
     this.statusData,
     this.worldbookHits = const <WorldbookHitItem>[],
     this.memoryHits = const <MemoryHitItem>[],
@@ -310,6 +321,7 @@ class ChatMessage {
   final List<String> branches;
   final int activeBranchIndex;
   final bool isStreaming;
+  final bool isHidden;
   final CharacterStatusData? statusData;
   final List<WorldbookHitItem> worldbookHits;
   final List<MemoryHitItem> memoryHits;
@@ -337,6 +349,7 @@ class ChatMessage {
     List<String>? branches,
     int? activeBranchIndex,
     bool? isStreaming,
+    bool? isHidden,
     CharacterStatusData? statusData,
     List<WorldbookHitItem>? worldbookHits,
     List<MemoryHitItem>? memoryHits,
@@ -355,6 +368,7 @@ class ChatMessage {
       branches: branches ?? this.branches,
       activeBranchIndex: activeBranchIndex ?? this.activeBranchIndex,
       isStreaming: isStreaming ?? this.isStreaming,
+      isHidden: isHidden ?? this.isHidden,
       statusData: statusData ?? this.statusData,
       worldbookHits: worldbookHits ?? this.worldbookHits,
       memoryHits: memoryHits ?? this.memoryHits,

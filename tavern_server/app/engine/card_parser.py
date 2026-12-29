@@ -230,6 +230,15 @@ def normalize_lorebook_entries_list(
         if use_prob:
             entry_obj["useProbability"] = True
             entry_obj["probability"] = prob_val
+        skill_summary = str(item.get("skillSummary") or "").strip()[:140]
+        trigger_when = str(item.get("triggerWhen") or "").strip()[:220]
+        skill_source = str(item.get("skillSource") or "").strip()[:16]
+        if skill_summary:
+            entry_obj["skillSummary"] = skill_summary
+        if trigger_when:
+            entry_obj["triggerWhen"] = trigger_when
+        if skill_source:
+            entry_obj["skillSource"] = skill_source
 
         normalized.append(entry_obj)
     return normalized

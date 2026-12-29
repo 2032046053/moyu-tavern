@@ -57,6 +57,9 @@ class WorldbookEntryInput(BaseModel):
     entryScanDepth: Optional[int] = None
     useProbability: bool = False
     probability: int = 100
+    skillSummary: str = ""
+    triggerWhen: str = ""
+    skillSource: str = ""
 
 
 class BundledCharacterInput(BaseModel):

@@ -932,6 +932,12 @@ class GenerationHub:
                 await self._broadcast(task_state, "billing_summary", billing_info)
 
             await self._broadcast(task_state, "done", done_payload)
+            try:
+                from ..services.memory_service import schedule_memory_extraction
+
+                schedule_memory_extraction(task_state.chat_id, user_id)
+            except Exception:
+                pass
         except asyncio.CancelledError:
             task_state.aborted = True
             task_state.finished = True

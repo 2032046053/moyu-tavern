@@ -25,6 +25,7 @@ from .api.companion_group_routes import router as companion_group_router
 from .api.font_routes import router as font_router
 from .api.fun_modes_routes import router as fun_modes_router
 from .api.image_gen_routes import router as image_gen_router
+from .api.memory_routes import router as memory_router
 from .api.mystery_routes import router as mystery_router
 from .api.play_modes_routes import router as play_modes_router
 from .api.plugin_routes import router as plugin_router
@@ -410,12 +411,16 @@ async def lifespan(_: FastAPI):
     finally:
         db.close()
     from .workers.generation_hub import generation_hub
-    generation_hub.bind_loop(asyncio.get_running_loop())
+    from .services.memory_service import set_main_event_loop
+    running_loop = asyncio.get_running_loop()
+    generation_hub.bind_loop(running_loop)
+    set_main_event_loop(running_loop)
     worker = asyncio.create_task(_recover_wallet_holds())
     storage_worker = asyncio.create_task(_periodic_storage_maintenance())
     try:
         yield
     finally:
+        set_main_event_loop(None)
         worker.cancel()
         storage_worker.cancel()
         await asyncio.gather(worker, storage_worker, return_exceptions=True)
@@ -526,6 +531,7 @@ def create_app() -> FastAPI:
     app.include_router(worldbook_router)
     app.include_router(chat_router)
     app.include_router(chat_studio_router)
+    app.include_router(memory_router)
     app.include_router(companion_router)
     app.include_router(companion_group_router)
     app.include_router(play_modes_router)

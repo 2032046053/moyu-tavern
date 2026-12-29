@@ -44,6 +44,7 @@ import 'widgets/chat_input_bar.dart';
 import 'widgets/chat_rp_tools_sheets.dart';
 import 'widgets/cinematic_reveal_widgets.dart';
 import 'widgets/context_compiler_and_state_sheets.dart';
+import 'widgets/memory_vault_sheet.dart';
 import 'widgets/regex_workshop_sheet.dart';
 import 'widgets/galgame_theater_stage.dart';
 import 'widgets/message_item.dart';
@@ -1867,6 +1868,26 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
                                             ),
                                           );
                                         },
+                                        onOpenMemoryVault:
+                                            session.remoteChatId == null
+                                                ? null
+                                                : () async {
+                                                    final changed =
+                                                        await showMemoryVaultSheet(
+                                                      context,
+                                                      chatId: session
+                                                          .remoteChatId!,
+                                                      characterName:
+                                                          activeChar.name,
+                                                      accentColor: activeChar
+                                                          .accentColor,
+                                                    );
+                                                    if (changed &&
+                                                        context.mounted) {
+                                                      await controller
+                                                          .refreshRemoteSession();
+                                                    }
+                                                  },
                                         onOpenRegexWorkshop: () =>
                                             showRegexWorkshopDialog(
                                           context: context,

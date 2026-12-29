@@ -93,6 +93,7 @@ def run_lightweight_migrations() -> None:
                 "daily_spend_limit": "FLOAT NOT NULL DEFAULT 0.0",
                 "discount_rate": "FLOAT NOT NULL DEFAULT 1.0",
                 "regex_scripts_json": "TEXT NOT NULL DEFAULT '[]'",
+                "memory_aux_config_json": "TEXT NOT NULL DEFAULT '{}'",
             },
             "official_models": {
                 "cost_input_per_m": "FLOAT NOT NULL DEFAULT 0.0",
@@ -127,7 +128,9 @@ def run_lightweight_migrations() -> None:
                               "group_config_json": "TEXT NOT NULL DEFAULT '{}'",
                               "thinking_mode": "VARCHAR(16) NOT NULL DEFAULT 'follow'",
                               "reasoning_effort": "VARCHAR(16) NOT NULL DEFAULT ''",
-                              "thinking_budget": "INTEGER NOT NULL DEFAULT -1"},
+                              "thinking_budget": "INTEGER NOT NULL DEFAULT -1",
+                              "memory_db_json": "TEXT NOT NULL DEFAULT '{}'",
+                              "agent_worldbook_json": "TEXT NOT NULL DEFAULT '{}'"},
             "companion_friends": {
                 "last_proactive_at": "DATETIME",
             },
@@ -290,6 +293,8 @@ def run_lightweight_migrations() -> None:
             ("prompt_presets", "idx_presets_official_owner_time", "prompt_presets (is_official, owner_id, updated_at)"),
             ("chat_sessions", "idx_chat_sessions_user_updated", "chat_sessions (user_id, updated_at)"),
             ("chat_checkpoints", "idx_chat_checkpoints_chat_created", "chat_checkpoints (chat_id, created_at)"),
+            ("chat_memory_entries", "idx_chat_mem_entries_chat_wl_idx", "chat_memory_entries (chat_id, worldline_id, entry_index)"),
+            ("chat_memory_entries", "idx_chat_mem_entries_chat_seq", "chat_memory_entries (chat_id, source_end_seq)"),
             ("admin_audit_logs", "idx_admin_audit_created_action", "admin_audit_logs (created_at, action)"),
             ("system_error_logs", "idx_sys_error_created_cat", "system_error_logs (created_at, category)"),
         ]

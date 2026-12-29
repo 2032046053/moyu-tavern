@@ -19,6 +19,11 @@ from ..core.security import (
     decode_access_token_claims,
     get_current_user,
 )
+from ..engine.agent_worldbook import (
+    build_entry_composite_key,
+    decide_agent_worldbook_for_turn,
+    normalize_agent_worldbook_config,
+)
 from ..engine.card_extensions import (
     apply_mvu_turn_update,
     extract_and_apply_mvu_updates,
@@ -32,6 +37,11 @@ from ..engine.macro_and_status import (
     extract_clean_reply_and_status,
     extract_inline_image_prompt,
     normalize_choice_blocks_for_display,
+)
+from ..engine.memory_vault import (
+    normalize_memory_aux_config,
+    normalize_memory_db_config,
+    serialize_memory_entry,
 )
 from ..engine.model_context import (
     estimate_text_tokens,
@@ -72,6 +82,7 @@ from ..engine.user_regex import (
 from ..models.entities import (
     ArchivedMemoryBlock,
     ChatCheckpoint,
+    ChatMemoryEntry,
     ChatRequestReceipt,
     Character,
     ChatMessageEntity,
@@ -90,6 +101,14 @@ from ..services.image_gen_service import (
     INLINE_IMG_PROMPT_PROTOCOL_SFW,
     normalize_image_gen_config,
     resolve_character_appearance,
+)
+from ..services.memory_service import (
+    _recall_sync_for_turn,
+    get_active_worldline_id,
+    load_session_memory_entries,
+    resolve_vault_memory_for_turn_async,
+    rollback_memory_entries_after_seq,
+    schedule_memory_extraction,
 )
 from ..services.rolling_memory import rolling_memory
 from ..services.wallet_holds import reserve, release_hold, recover_expired
@@ -333,6 +352,7 @@ def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
     speaker_name = None
     speaker_avatar = None
     speaker_accent = None
+    is_hidden = False
     raw_meta = getattr(m, "meta_json", "") or ""
     if raw_meta:
         try:
@@ -357,6 +377,7 @@ def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
                 speaker_name = meta_obj.get("speakerName")
                 speaker_avatar = meta_obj.get("speakerAvatar")
                 speaker_accent = meta_obj.get("speakerAccentHex")
+                is_hidden = bool(meta_obj.get("is_hidden", False))
         except Exception:
             worldbook_hits = []
             memory_hits = []
@@ -366,6 +387,7 @@ def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
             illustrations = []
             inline_image_prompt = ""
             plugin_clean_report = None
+            is_hidden = False
 
     return {
         "id": m.id,
@@ -375,6 +397,7 @@ def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
         "activeBranchIndex": max(0, min(len(branches) - 1, m.active_branch_index)),
         "status": m.status,
         "isStreaming": m.status == "generating",
+        "isHidden": is_hidden,
         "statusData": status_data,
         "worldbookHits": worldbook_hits,
         "memoryHits": memory_hits,
@@ -650,6 +673,132 @@ def _settle_stale_generating_placeholders(db: Session, chat_id: str) -> None:
             row.branches_json = json.dumps(branches, ensure_ascii=False)
 
 
+def _merge_session_agent_skill_overrides(
+    session: ChatSession,
+    lore_entries: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """将会话级 Skill 元数据覆盖合入候选世界书列表（确保只读公共世界书也能无损启用 AI 语义触发）。"""
+    try:
+        raw_aw = json.loads(getattr(session, "agent_worldbook_json", "{}") or "{}")
+        overrides = raw_aw.get("skillOverrides") if isinstance(raw_aw, dict) else None
+    except Exception:
+        overrides = None
+    if not isinstance(overrides, dict) or not overrides:
+        return lore_entries
+    merged: List[Dict[str, Any]] = []
+    for e in lore_entries:
+        ck = build_entry_composite_key(e)
+        ov = overrides.get(ck)
+        if isinstance(ov, dict):
+            merged.append({**e, **ov})
+        else:
+            merged.append(e)
+    return merged
+
+
+def _trim_history_after_plugin_injection(
+    messages: List[Dict[str, str]],
+    input_limit: int,
+) -> List[Dict[str, str]]:
+    """导演插件等注入大段绘卷后若超模型输入窗口，优先裁剪最早的可丢弃对话历史（绝不删静态前缀与插件指令）。"""
+    if input_limit <= 0 or estimate_messages_tokens(messages) <= input_limit:
+        return messages
+    trimmed = list(messages)
+    while len(trimmed) > 3 and estimate_messages_tokens(trimmed) > input_limit:
+        # 仅裁剪索引 1 .. len-3 之间的普通 user/assistant 历史，保护首条 system 前缀与尾部最新对话/插件指令
+        drop_idx = next(
+            (i for i in range(1, len(trimmed) - 2) if trimmed[i].get("role") in ("user", "assistant")),
+            None,
+        )
+        if drop_idx is None:
+            break
+        trimmed.pop(drop_idx)
+    return trimmed
+
+
+async def _prepare_turn_intelligence_async(
+    db: Session,
+    user: User,
+    chat_id: str,
+    *,
+    pending_user_text: str = "",
+    drop_last_assistant: bool = False,
+) -> tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """异步前置执行需要网络 I/O 的记忆召回（vector/llm_logic/crossfire）与 P2 AI 语义世界书决策。
+    对于默认的 hybrid/classic + off 会话，毫秒级直接返回 (None, None) 零开销。
+    """
+    session = db.get(ChatSession, chat_id)
+    if session is None or session.user_id != user.id:
+        return None, None
+    character = db.get(Character, session.character_id)
+    if character is None:
+        return None, None
+
+    aux = normalize_memory_aux_config(getattr(user, "memory_aux_config_json", "{}"))
+    mdb = normalize_memory_db_config(
+        getattr(session, "memory_db_json", "{}"),
+        default_recall_mode=aux.get("defaultRecallMode", "hybrid"),
+    )
+    aw_cfg = normalize_agent_worldbook_config(getattr(session, "agent_worldbook_json", "{}"))
+    need_async_vault = mdb["recallMode"] in ("vector", "llm_logic", "crossfire")
+    need_async_agent = aw_cfg["mode"] in ("observe", "takeover")
+    if not need_async_vault and not need_async_agent:
+        return None, None
+
+    rows = list(
+        db.scalars(
+            select(ChatMessageEntity)
+            .where(ChatMessageEntity.chat_id == chat_id)
+            .order_by(ChatMessageEntity.seq.asc())
+        ).all()
+    )
+    if drop_last_assistant and rows and rows[-1].role == "assistant":
+        rows = rows[:-1]
+
+    visible_history: List[Dict[str, str]] = []
+    for r in rows:
+        if _is_empty_interrupted_assistant_row(r):
+            continue
+        ser = _serialize_message(r)
+        if ser.get("isHidden"):
+            continue
+        visible_history.append({"role": r.role, "content": ser["branches"][ser["activeBranchIndex"]]})
+    if pending_user_text.strip():
+        visible_history.append({"role": "user", "content": pending_user_text.strip()})
+
+    vault_res: Optional[Dict[str, Any]] = None
+    agent_res: Optional[Dict[str, Any]] = None
+
+    if need_async_vault:
+        vault_res = await resolve_vault_memory_for_turn_async(
+            db, user, session, history_messages=visible_history, allow_remote_calls=True
+        )
+    if need_async_agent:
+        lore = _merge_session_agent_skill_overrides(
+            session,
+            _collect_candidate_lore_entries(db=db, session=session, character=character),
+        )
+        agent_res = await decide_agent_worldbook_for_turn(
+            db,
+            user,
+            session,
+            all_entries=lore,
+            history_messages=visible_history,
+            allow_remote_calls=True,
+        )
+        if agent_res and agent_res.get("decision"):
+            try:
+                raw_aw = json.loads(getattr(session, "agent_worldbook_json", "{}") or "{}")
+                if not isinstance(raw_aw, dict):
+                    raw_aw = {}
+            except Exception:
+                raw_aw = {}
+            raw_aw["lastDecision"] = agent_res["decision"]
+            session.agent_worldbook_json = json.dumps(raw_aw, ensure_ascii=False)
+            db.commit()
+    return vault_res, agent_res
+
+
 def _build_turn_prompt(
     db,
     user,
@@ -664,24 +813,60 @@ def _build_turn_prompt(
     is_regenerate: bool = False,
     regen_branch_index: int = 0,
     dynamic_plugin_injections_override: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+    precomputed_vault: Optional[Dict[str, Any]] = None,
+    precomputed_agent: Optional[Dict[str, Any]] = None,
 ) -> _TurnPrompt:
     history = []
-    for row in rows:
+    last_row_idx = len(rows) - 1
+    for idx, row in enumerate(rows):
         if _is_empty_interrupted_assistant_row(row):
             continue
         item = _serialize_message(row)
+        # 已通过上下文压缩 / 导演插件隐藏的旧楼层不进入正文历史（保护最新一条发言永不被跳过）
+        if item.get("isHidden") and idx < last_row_idx:
+            continue
         text = item["branches"][item["activeBranchIndex"]]
         if group and row.role == "assistant" and item["speakerName"]:
             text = f"【{item['speakerName']}】\n{text}"
         history.append({"role": row.role, "content": text})
 
-    lore = _collect_candidate_lore_entries(db=db, session=session, character=character)
+    lore = _merge_session_agent_skill_overrides(
+        session,
+        _collect_candidate_lore_entries(db=db, session=session, character=character),
+    )
     affinity = _latest_affinity(rows, character.initial_affinity)
     current_location = _latest_location(rows, character.initial_location)
     preset_id, preset_name, preset = _resolve_session_preset(db, user, session)
     player, description, depth = _player_identity(db, user, session)
     config = normalize_compiler_config(session.context_compiler_config_json)
     opts, count, summary = _archive(db, session, history, False, config=config)
+
+    # 原生结构化记忆库（五种召回模式 + 紧凑正文窗口 + 插件预算预留）
+    aux_cfg = normalize_memory_aux_config(getattr(user, "memory_aux_config_json", "{}"))
+    mdb_cfg = normalize_memory_db_config(
+        getattr(session, "memory_db_json", "{}"),
+        default_recall_mode=aux_cfg.get("defaultRecallMode", "hybrid"),
+    )
+    vault_res = precomputed_vault
+    if vault_res is None:
+        wl_id = get_active_worldline_id(session)
+        v_entries = [serialize_memory_entry(r) for r in load_session_memory_entries(db, session.id, wl_id)]
+        has_tables = any((t.get("enabled") is not False) and (t.get("rows") or []) for t in (mdb_cfg.get("customTables") or []))
+        if v_entries or mdb_cfg.get("macroSummary", "").strip() or has_tables:
+            recent_q = "\n".join(m["content"][:600] for m in history[-5:] if m.get("content"))
+            vault_res = _recall_sync_for_turn(config=mdb_cfg, entries=v_entries, query_text=recent_q)
+        else:
+            vault_res = {"staticText": "", "dynamicText": "", "hits": [], "effectiveMode": mdb_cfg["recallMode"]}
+
+    compact_keep = (
+        int(mdb_cfg["compactKeepRecentMessages"])
+        if mdb_cfg.get("compactContextEnabled")
+        else None
+    )
+    reserve_plugin_tok = int(mdb_cfg.get("reservePluginTokens") or 0)
+    agent_sel_keys = precomputed_agent.get("selectedKeys") if isinstance(precomputed_agent, dict) else None
+    agent_mng_keys = precomputed_agent.get("managedKeys") if isinstance(precomputed_agent, dict) else None
+
     lore_hits = []
     memory_hits = []
     img_cfg = normalize_image_gen_config(getattr(user, "image_gen_config_json", "{}"))
@@ -740,7 +925,20 @@ def _build_turn_prompt(
         banned_phrases=banned_phrases,
         inline_image_prompt_protocol=inline_img_proto,
         mvu_state_json=effective_mvu_json,
+        vault_static_memory=str(vault_res.get("staticText") or ""),
+        vault_dynamic_memory=str(vault_res.get("dynamicText") or ""),
+        compact_keep_messages=compact_keep,
+        reserve_plugin_tokens=reserve_plugin_tok,
+        agent_selected_keys=agent_sel_keys,
+        agent_managed_keys=agent_mng_keys,
     )
+    for vh in (vault_res.get("hits") or [])[:12]:
+        memory_hits.append({
+            "source": f"vault_{vault_res.get('effectiveMode') or 'hybrid'}",
+            "role": "system",
+            "excerpt": f"#{vh.get('entryIndex', '')} {vh.get('title', '')}（{vh.get('reason', '')}）"[:160],
+            "score": vh.get("score"),
+        })
     if summary and not any(h.get("source") == "rolling_summary" for h in memory_hits):
         memory_hits.append({
             "source": "rolling_summary",
@@ -760,6 +958,10 @@ def _build_turn_prompt(
         regen_branch_index=regen_branch_index,
         dynamic_plugin_injections_override=dynamic_plugin_injections_override,
     )
+    # 导演插件等大体积注入后若触碰输入上限，自动安全收缩最早非保护正文历史，绝不因开启导演插件直接爆窗
+    if plugin_audit:
+        eff_in_limit = _prompt_input_limit(budget, {"sampling": merged_sampling})
+        messages = _trim_history_after_plugin_injection(messages, eff_in_limit)
     # 用户独立正则工坊：仅对提示词层规则执行（自动跳过展示层 markdownOnly 与 messages[0] 静态前缀，100% 保护 KV-Cache）
     user_prompt_rx = collect_user_regex_scripts(
         user, character_id=character.id, layer="prompt"
@@ -1528,16 +1730,23 @@ def get_or_create_chat_session(
     budget = _resolve_context_budget(db, current_user, session)
     serialized_msgs: List[Dict[str, Any]] = []
     history_pairs: List[Dict[str, str]] = []
-    for m in msgs:
+    hidden_count = 0
+    for idx_m, m in enumerate(msgs):
         ser = _serialize_message(m)
         serialized_msgs.append(ser)
+        if ser.get("isHidden") and idx_m < len(msgs) - 1:
+            hidden_count += 1
+            continue
         history_pairs.append(
             {"role": m.role, "content": ser["branches"][ser["activeBranchIndex"]]}
         )
-    candidate_lore = _collect_candidate_lore_entries(
-        db=db,
-        session=session,
-        character=character,
+    candidate_lore = _merge_session_agent_skill_overrides(
+        session,
+        _collect_candidate_lore_entries(
+            db=db,
+            session=session,
+            character=character,
+        ),
     )
     preset_id, preset_name, preset_dict = _resolve_session_preset(
         db, current_user, session
@@ -1554,6 +1763,21 @@ def get_or_create_chat_session(
         opts, archived_count, summary = _archive(db, session, history_pairs, True)
         active_hist = history_pairs[archived_count:]
         archived_hist = history_pairs[:archived_count]
+
+    aux_cfg = normalize_memory_aux_config(getattr(current_user, "memory_aux_config_json", "{}"))
+    mdb_cfg = normalize_memory_db_config(
+        getattr(session, "memory_db_json", "{}"),
+        default_recall_mode=aux_cfg.get("defaultRecallMode", "hybrid"),
+    )
+    aw_cfg = normalize_agent_worldbook_config(getattr(session, "agent_worldbook_json", "{}"))
+    wl_id = get_active_worldline_id(session)
+    v_entries = [serialize_memory_entry(r) for r in load_session_memory_entries(db, session.id, wl_id)]
+    has_tables = any((t.get("enabled") is not False) and (t.get("rows") or []) for t in (mdb_cfg.get("customTables") or []))
+    if v_entries or mdb_cfg.get("macroSummary", "").strip() or has_tables:
+        preview_q = "\n".join(m["content"][:600] for m in active_hist[-5:] if m.get("content"))
+        preview_vault = _recall_sync_for_turn(config=mdb_cfg, entries=v_entries, query_text=preview_q)
+    else:
+        preview_vault = {"staticText": "", "dynamicText": "", "hits": [], "effectiveMode": mdb_cfg["recallMode"]}
 
     preview_prompt = _bounded_messages(budget, preset_dict, zone_usage=zone_usage, preview_only=True,
         **_macro_times(msgs),
@@ -1578,6 +1802,14 @@ def get_or_create_chat_session(
         archived_summary=summary,
         raw_card_json=character.raw_card_json,
         max_context_chars=budget["maxContextChars"],
+        vault_static_memory=str(preview_vault.get("staticText") or ""),
+        vault_dynamic_memory=str(preview_vault.get("dynamicText") or ""),
+        compact_keep_messages=(
+            int(mdb_cfg["compactKeepRecentMessages"])
+            if mdb_cfg.get("compactContextEnabled")
+            else None
+        ),
+        reserve_plugin_tokens=int(mdb_cfg.get("reservePluginTokens") or 0),
     )
     preview_prompt, preview_sampling, applied_plugins = apply_user_plugins_to_turn(
         db=db,
@@ -1605,6 +1837,17 @@ def get_or_create_chat_session(
             "version": session.memory_version,
             "memoryOptions": opts.model_dump(),
             "archivedCount": archived_count,
+            "hiddenMessagesCount": hidden_count,
+            "memoryVaultSummary": {
+                "recallMode": mdb_cfg["recallMode"],
+                "entryCount": len(v_entries),
+                "recalledCount": len(preview_vault.get("hits") or []),
+                "compactContextEnabled": bool(mdb_cfg.get("compactContextEnabled", False)),
+                "compactKeepRecentMessages": int(mdb_cfg.get("compactKeepRecentMessages", 10)),
+                "reservePluginTokens": int(mdb_cfg.get("reservePluginTokens", 0)),
+                "agentWorldbookMode": aw_cfg["mode"],
+                "agentLastDecision": aw_cfg.get("lastDecision") or {},
+            },
             "activePreset": {"id": preset_id, "name": preset_name},
             "effectiveTemperature": effective_temp,
             "effectiveSampling": _summarize_effective_sampling(preview_sampling, effective_temp),
@@ -1802,8 +2045,18 @@ async def send_chat_message(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    pre_vault, pre_agent = await _prepare_turn_intelligence_async(
+        db, current_user, chat_id, pending_user_text=req.content or ""
+    )
     response, gen_kwargs, summary_args = await asyncio.to_thread(
-        _send_chat_message_sync, chat_id, req, request_key, current_user, db
+        _send_chat_message_sync,
+        chat_id,
+        req,
+        request_key,
+        current_user,
+        db,
+        pre_vault,
+        pre_agent,
     )
     if gen_kwargs is not None:
         generation_hub.start_generation(**gen_kwargs)
@@ -1818,6 +2071,8 @@ def _send_chat_message_sync(
     request_key: Optional[str],
     current_user: User,
     db: Session,
+    precomputed_vault: Optional[Dict[str, Any]] = None,
+    precomputed_agent: Optional[Dict[str, Any]] = None,
 ):
     session = db.get(ChatSession, chat_id)
     if not session or session.user_id != current_user.id:
@@ -1911,6 +2166,8 @@ def _send_chat_message_sync(
         budget,
         director_whisper=req.directorWhisper,
         banned_phrases=req.bannedPhrases,
+        precomputed_vault=precomputed_vault,
+        precomputed_agent=precomputed_agent,
     )
     _capture_turn_baseline_meta(
         ai_msg,
@@ -1966,8 +2223,17 @@ async def regenerate_last_reply(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    pre_vault, pre_agent = await _prepare_turn_intelligence_async(
+        db, current_user, chat_id, drop_last_assistant=True
+    )
     response, gen_kwargs = await asyncio.to_thread(
-        _regenerate_last_reply_sync, chat_id, request_key, current_user, db
+        _regenerate_last_reply_sync,
+        chat_id,
+        request_key,
+        current_user,
+        db,
+        pre_vault,
+        pre_agent,
     )
     if gen_kwargs is not None:
         generation_hub.start_generation(**gen_kwargs)
@@ -1979,6 +2245,8 @@ def _regenerate_last_reply_sync(
     request_key: Optional[str],
     current_user: User,
     db: Session,
+    precomputed_vault: Optional[Dict[str, Any]] = None,
+    precomputed_agent: Optional[Dict[str, Any]] = None,
 ):
     session = db.get(ChatSession, chat_id)
     if not session or session.user_id != current_user.id:
@@ -2047,6 +2315,8 @@ def _regenerate_last_reply_sync(
         is_regenerate=True,
         regen_branch_index=new_branch_idx,
         dynamic_plugin_injections_override=pre_turn_dyn_inj,
+        precomputed_vault=precomputed_vault,
+        precomputed_agent=precomputed_agent,
     )
     generation_hub.abort_tasks_for_chat(chat_id)
     target_msg.branches_json = json.dumps(new_branches, ensure_ascii=False)
@@ -2146,10 +2416,15 @@ async def prepare_local_chat_message(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    pre_vault, pre_agent = await _prepare_turn_intelligence_async(
+        db, current_user, chat_id, pending_user_text=req.content or ""
+    )
     bind = db.get_bind()
     if bind.dialect.name == "sqlite" and (not bind.url.database or bind.url.database == ":memory:"):
-        return _prepare_local_chat_message_sync(chat_id, req, current_user, db)
-    return await asyncio.to_thread(_prepare_local_chat_message_sync, chat_id, req, current_user, db)
+        return _prepare_local_chat_message_sync(chat_id, req, current_user, db, pre_vault, pre_agent)
+    return await asyncio.to_thread(
+        _prepare_local_chat_message_sync, chat_id, req, current_user, db, pre_vault, pre_agent
+    )
 
 
 def _prepare_local_chat_message_sync(
@@ -2157,6 +2432,8 @@ def _prepare_local_chat_message_sync(
     req: PrepareLocalMessageRequest,
     current_user: User,
     db: Session,
+    precomputed_vault: Optional[Dict[str, Any]] = None,
+    precomputed_agent: Optional[Dict[str, Any]] = None,
 ):
     """混合本机订阅模式第 1 步：在云端会话落库用户消息与占位回复，并按完整角色卡/世界书/预设组装 promptMessages（不扣钱包）。"""
     session = db.get(ChatSession, chat_id)
@@ -2234,6 +2511,8 @@ def _prepare_local_chat_message_sync(
         budget,
         director_whisper=req.directorWhisper,
         banned_phrases=req.bannedPhrases,
+        precomputed_vault=precomputed_vault,
+        precomputed_agent=precomputed_agent,
     )
     _capture_turn_baseline_meta(
         ai_msg,
@@ -2267,10 +2546,15 @@ async def prepare_local_regenerate(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    pre_vault, pre_agent = await _prepare_turn_intelligence_async(
+        db, current_user, chat_id, drop_last_assistant=True
+    )
     bind = db.get_bind()
     if bind.dialect.name == "sqlite" and (not bind.url.database or bind.url.database == ":memory:"):
-        return _prepare_local_regenerate_sync(chat_id, req, current_user, db)
-    return await asyncio.to_thread(_prepare_local_regenerate_sync, chat_id, req, current_user, db)
+        return _prepare_local_regenerate_sync(chat_id, req, current_user, db, pre_vault, pre_agent)
+    return await asyncio.to_thread(
+        _prepare_local_regenerate_sync, chat_id, req, current_user, db, pre_vault, pre_agent
+    )
 
 
 def _prepare_local_regenerate_sync(
@@ -2278,6 +2562,8 @@ def _prepare_local_regenerate_sync(
     req: PrepareLocalRegenerateRequest,
     current_user: User,
     db: Session,
+    precomputed_vault: Optional[Dict[str, Any]] = None,
+    precomputed_agent: Optional[Dict[str, Any]] = None,
 ):
     """混合本机订阅模式重生成第 1 步：追加新分支并返回完整组装好的 promptMessages（不扣钱包）。"""
     session = db.get(ChatSession, chat_id)
@@ -2330,6 +2616,8 @@ def _prepare_local_regenerate_sync(
         is_regenerate=True,
         regen_branch_index=new_branch_idx,
         dynamic_plugin_injections_override=pre_turn_dyn_inj,
+        precomputed_vault=precomputed_vault,
+        precomputed_agent=precomputed_agent,
     )
     local_messages = _append_prefill_to_local_messages(turn.messages, turn.sampling)
     used_tokens = estimate_messages_tokens(local_messages)
@@ -2617,6 +2905,8 @@ def commit_local_chat_reply(
     session.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(msg)
+    if req_status == "done":
+        schedule_memory_extraction(session.id, current_user.id)
 
     return {
         "message": _serialize_message(msg),
@@ -2822,6 +3112,19 @@ def delete_message(
                 pass
 
     db.delete(msg)
+    db.flush()
+    remaining_max_seq = int(
+        db.scalar(
+            select(func.max(ChatMessageEntity.seq)).where(ChatMessageEntity.chat_id == msg.chat_id)
+        )
+        or 0
+    )
+    rollback_memory_entries_after_seq(
+        db,
+        msg.chat_id,
+        get_active_worldline_id(session),
+        remaining_max_seq,
+    )
     db.commit()
     return {"ok": True, "deletedMessageIds": deleted_ids}
 
@@ -3136,6 +3439,8 @@ def _build_checkpoint_snapshot(
         "mergedDigest": chat.merged_digest or "",
         "storyStateJson": getattr(chat, "story_state_json", "") or "{}",
         "mvuStateJson": getattr(chat, "mvu_state_json", "") or "{}",
+        "memoryDbJson": getattr(chat, "memory_db_json", "") or "{}",
+        "agentWorldbookJson": getattr(chat, "agent_worldbook_json", "") or "{}",
         "messages": serialized_msgs,
     }
     return json.dumps(snap, ensure_ascii=False), preview
@@ -3277,6 +3582,12 @@ def restore_chat_checkpoint(
         chat.story_state_json = str(snap.get("storyStateJson") or "{}")
     if "mvuStateJson" in snap:
         chat.mvu_state_json = str(snap.get("mvuStateJson") or "{}")
+    if "memoryDbJson" in snap:
+        chat.memory_db_json = str(snap.get("memoryDbJson") or "{}")
+    if "agentWorldbookJson" in snap:
+        chat.agent_worldbook_json = str(snap.get("agentWorldbookJson") or "{}")
+    restored_max_seq = max((int(e.seq or 0) for e in restored_entities), default=0)
+    rollback_memory_entries_after_seq(db, chat_id, get_active_worldline_id(chat), restored_max_seq)
     chat.memory_version = int(chat.memory_version or 0) + 1
     chat.updated_at = datetime.now(timezone.utc)
     db.flush()

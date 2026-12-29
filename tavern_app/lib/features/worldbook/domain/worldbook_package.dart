@@ -52,6 +52,9 @@ class WorldbookEntryModel {
     this.caseSensitive,
     this.matchWholeWords,
     this.entryScanDepth,
+    this.skillSummary = '',
+    this.triggerWhen = '',
+    this.skillSource = '',
   });
 
   final String id;
@@ -71,6 +74,9 @@ class WorldbookEntryModel {
   final bool? caseSensitive;
   final bool? matchWholeWords;
   final int? entryScanDepth;
+  final String skillSummary;
+  final String triggerWhen;
+  final String skillSource;
 
   /// 估算单条词条大致 Token 数（与后端中英混合估算近似）
   int get estimatedTokens {
@@ -105,6 +111,9 @@ class WorldbookEntryModel {
         if (caseSensitive != null) 'caseSensitive': caseSensitive,
         if (matchWholeWords != null) 'matchWholeWords': matchWholeWords,
         if (entryScanDepth != null) 'entryScanDepth': entryScanDepth,
+        if (skillSummary.isNotEmpty) 'skillSummary': skillSummary,
+        if (triggerWhen.isNotEmpty) 'triggerWhen': triggerWhen,
+        if (skillSource.isNotEmpty) 'skillSource': skillSource,
       };
 
   WorldbookEntryModel copyWith({
@@ -128,6 +137,9 @@ class WorldbookEntryModel {
     bool clearMatchWholeWords = false,
     int? entryScanDepth,
     bool clearEntryScanDepth = false,
+    String? skillSummary,
+    String? triggerWhen,
+    String? skillSource,
   }) {
     return WorldbookEntryModel(
       id: id ?? this.id,
@@ -151,6 +163,9 @@ class WorldbookEntryModel {
           : (matchWholeWords ?? this.matchWholeWords),
       entryScanDepth:
           clearEntryScanDepth ? null : (entryScanDepth ?? this.entryScanDepth),
+      skillSummary: skillSummary ?? this.skillSummary,
+      triggerWhen: triggerWhen ?? this.triggerWhen,
+      skillSource: skillSource ?? this.skillSource,
     );
   }
 }

@@ -1,0 +1,1265 @@
+"""墨屿酒馆 · 原生结构化记忆库异步服务层（辅助模型解析、Embedding/Rerank、填表调度与一键压缩上下文）。"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+import json
+import logging
+from types import SimpleNamespace
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+import uuid
+
+import httpx
+from sqlalchemy import delete, func, select
+from sqlalchemy.orm import Session
+
+from ..core.database import SessionLocal
+from ..engine.memory_vault import (
+    RECALL_MODE_META,
+    apply_table_updates,
+    build_extraction_prompt,
+    build_llm_logic_recall_prompt,
+    build_macro_summary_prompt,
+    build_offline_heuristic_entry,
+    build_tag_backfill_prompt,
+    clean_story_text_for_extraction,
+    cosine_similarity,
+    extract_json_object_from_llm,
+    format_custom_tables_for_prompt,
+    format_memory_entries_for_prompt,
+    normalize_memory_aux_config,
+    normalize_memory_db_config,
+    recall_entries_classic,
+    recall_entries_hybrid,
+    serialize_memory_entry,
+)
+from ..engine.model_context import estimate_text_tokens
+from ..engine.semantic_memory import rank_semantic_with_scores
+from ..engine.story_studio import normalize_worldlines_store
+from ..models.entities import (
+    Character,
+    ChatMemoryEntry,
+    ChatMessageEntity,
+    ChatSession,
+    OfficialModel,
+    User,
+)
+from ..services import chatgpt_plan, gemini_plan
+from ..services.llm_client import resolve_llm_credentials, stream_llm_completion
+from ..services.wallet_holds import release_hold, reserve
+from ..workers.generation_hub import OfficialModelSnapshot, generation_hub
+
+logger = logging.getLogger(__name__)
+
+_EXTRACTION_TASKS: Dict[str, asyncio.Task] = {}
+_MAIN_EVENT_LOOP: Optional[asyncio.AbstractEventLoop] = None
+
+
+def set_main_event_loop(loop: Optional[asyncio.AbstractEventLoop]) -> None:
+    """在应用启动 lifespan 中登记主事件循环，使同步路由线程也能安全派发后台自动填表任务。"""
+    global _MAIN_EVENT_LOOP
+    _MAIN_EVENT_LOOP = loop
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def get_active_worldline_id(session: ChatSession) -> str:
+    store = normalize_worldlines_store(getattr(session, "worldlines_json", "{}"))
+    return str(store.get("activeWorldlineId") or "wl_main")
+
+
+def load_session_memory_entries(
+    db: Session,
+    chat_id: str,
+    worldline_id: Optional[str] = None,
+) -> List[ChatMemoryEntry]:
+    stmt = select(ChatMemoryEntry).where(ChatMemoryEntry.chat_id == chat_id)
+    if worldline_id:
+        stmt = stmt.where(ChatMemoryEntry.worldline_id == worldline_id)
+    stmt = stmt.order_by(ChatMemoryEntry.entry_index.asc(), ChatMemoryEntry.source_end_seq.asc())
+    return list(db.scalars(stmt).all())
+
+
+def _load_saved_models(user: User) -> List[Dict[str, Any]]:
+    try:
+        raw = json.loads(getattr(user, "saved_llm_models_json", "[]") or "[]")
+        return [x for x in raw if isinstance(x, dict)] if isinstance(raw, list) else []
+    except Exception:
+        return []
+
+
+def resolve_aux_llm_target(
+    db: Session,
+    user: User,
+    purpose: str = "extract",
+) -> Tuple[Optional[SimpleNamespace], Optional[OfficialModelSnapshot], str]:
+    """解析用户记忆辅助模型 / 召回模型的独立连接目标。
+    返回 (user_snapshot, official_model_snapshot, display_label)。若均不可用则返回 (None, None, "")。
+    """
+    aux = normalize_memory_aux_config(getattr(user, "memory_aux_config_json", "{}"))
+    slot_key = "recallModel" if purpose in ("recall", "agent") else "extractModel"
+    slot = aux.get(slot_key, {})
+    mode = str(slot.get("channelMode") or "follow")
+    if mode == "same_as_extract":
+        slot = aux.get("extractModel", {})
+        mode = str(slot.get("channelMode") or "follow")
+
+    if mode == "custom":
+        base_url = str(slot.get("baseUrl") or "").strip().rstrip("/")
+        api_key = str(slot.get("apiKey") or "").strip()
+        model_name = str(slot.get("model") or "").strip()
+        if base_url and api_key and model_name:
+            snap = SimpleNamespace(
+                id=user.id,
+                custom_llm_base_url=base_url,
+                custom_llm_api_key=api_key,
+                custom_llm_model=model_name,
+                llm_channel_mode="custom",
+            )
+            return snap, None, f"自定义辅助:{model_name}"
+
+    if mode == "saved":
+        saved_id = str(slot.get("savedModelId") or "").strip()
+        if saved_id:
+            matched = next((x for x in _load_saved_models(user) if str(x.get("id") or "") == saved_id), None)
+            if matched and str(matched.get("baseUrl") or "").strip() and str(matched.get("apiKey") or "").strip():
+                model_name = str(matched.get("model") or "").strip()
+                snap = SimpleNamespace(
+                    id=user.id,
+                    custom_llm_base_url=str(matched.get("baseUrl") or "").strip().rstrip("/"),
+                    custom_llm_api_key=str(matched.get("apiKey") or "").strip(),
+                    custom_llm_model=model_name,
+                    llm_channel_mode="custom",
+                )
+                return snap, None, f"已保存模型:{matched.get('name') or model_name}"
+
+    if mode == "official":
+        om_id = str(slot.get("officialModelId") or "").strip()
+        if om_id:
+            om = db.get(OfficialModel, om_id)
+            if om is not None and om.is_enabled and (om.api_key or "").strip():
+                snap = SimpleNamespace(
+                    id=user.id,
+                    custom_llm_base_url="",
+                    custom_llm_api_key="",
+                    custom_llm_model="",
+                    llm_channel_mode="official",
+                )
+                return snap, OfficialModelSnapshot.from_model(om), f"官方模型:{om.display_name}"
+
+    # follow：平滑跟随当前用户酒馆主连接（兼容本机 OAuth 订阅 / 官方模型 / 自定义 Key）
+    if getattr(user, "llm_channel_mode", "custom") == "official" and getattr(user, "official_model_id", ""):
+        om = db.get(OfficialModel, user.official_model_id)
+        if om is not None and om.is_enabled and (om.api_key or "").strip():
+            snap = SimpleNamespace(
+                id=user.id,
+                custom_llm_base_url="",
+                custom_llm_api_key="",
+                custom_llm_model="",
+                llm_channel_mode="official",
+            )
+            return snap, OfficialModelSnapshot.from_model(om), f"主连接官方:{om.display_name}"
+
+    if chatgpt_plan.for_user(user) or gemini_plan.for_user(user):
+        snap = SimpleNamespace(
+            id=user.id,
+            custom_llm_base_url=getattr(user, "custom_llm_base_url", "") or "",
+            custom_llm_api_key=getattr(user, "custom_llm_api_key", "") or "",
+            custom_llm_model=getattr(user, "custom_llm_model", "") or "",
+            llm_channel_mode=getattr(user, "llm_channel_mode", "custom") or "custom",
+        )
+        return snap, None, "主连接订阅"
+
+    base_url, api_key, model_name = resolve_llm_credentials(user)
+    if (api_key or "").strip():
+        snap = SimpleNamespace(
+            id=user.id,
+            custom_llm_base_url=base_url,
+            custom_llm_api_key=api_key,
+            custom_llm_model=model_name,
+            llm_channel_mode="custom",
+        )
+        return snap, None, f"主连接:{model_name}"
+
+    return None, None, ""
+
+
+async def run_aux_llm_completion(
+    *,
+    user_id: str,
+    user_snapshot: SimpleNamespace,
+    model_snapshot: Optional[OfficialModelSnapshot],
+    messages: List[Dict[str, str]],
+    temperature: float = 0.2,
+    max_tokens: int = 2048,
+    timeout_sec: float = 90.0,
+) -> Tuple[str, Optional[Dict[str, Any]]]:
+    """安全调用辅助 LLM（自动管理官方模型预扣/结算/释放，并在上游网络等待期间绝不占用 DB 连接）。"""
+    request_id = f"memaux_{uuid.uuid4().hex[:16]}"
+    held = False
+    if model_snapshot is not None:
+        with SessionLocal() as db:
+            held = reserve(db, user_id, request_id, model_snapshot, messages, max_tokens)
+
+    usage: Dict[str, Any] = {}
+    raw_chunks: List[str] = []
+    billing: Optional[Dict[str, Any]] = None
+    try:
+        async with asyncio.timeout(timeout_sec):
+            async for delta in stream_llm_completion(
+                messages=messages,
+                temperature=temperature,
+                sampling={"max_tokens": max_tokens},
+                user=user_snapshot,
+                official_model=model_snapshot,
+                usage_out=usage,
+            ):
+                if delta:
+                    raw_chunks.append(delta)
+        raw_text = "".join(raw_chunks).strip()
+        if model_snapshot is not None:
+            with SessionLocal() as db:
+                fresh_user = db.get(User, user_id)
+                if fresh_user is not None:
+                    billing = generation_hub.charge_official_usage(
+                        request_id=request_id,
+                        held=held,
+                        db=db,
+                        user=fresh_user,
+                        official_model=model_snapshot,
+                        prompt_messages=messages,
+                        raw_completion=raw_text,
+                        usage_out=usage,
+                        commit=True,
+                    )
+                    held = False
+        return raw_text, billing
+    finally:
+        if held:
+            try:
+                with SessionLocal() as db:
+                    release_hold(db, user_id, request_id)
+                    db.commit()
+            except Exception:
+                logger.warning("释放记忆辅助模型预扣失败: %s", request_id)
+
+
+async def fetch_external_embeddings(
+    texts: Sequence[str],
+    emb_cfg: Dict[str, Any],
+    *,
+    timeout_sec: float = 25.0,
+) -> Optional[List[List[float]]]:
+    """调用 OpenAI / SiliconFlow 兼容 /v1/embeddings 接口生成句向量。"""
+    if not texts or not emb_cfg.get("enabled"):
+        return None
+    url = str(emb_cfg.get("baseUrl") or "").strip()
+    api_key = str(emb_cfg.get("apiKey") or "").strip()
+    model = str(emb_cfg.get("model") or "").strip()
+    if not url or not api_key or not model:
+        return None
+    if not url.endswith("/embeddings"):
+        url = url.rstrip("/") + "/embeddings"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    vectors: List[List[float]] = []
+    try:
+        async with httpx.AsyncClient(timeout=timeout_sec) as client:
+            for offset in range(0, len(texts), 16):
+                batch = [str(t or "")[:2000] for t in texts[offset : offset + 16]]
+                resp = await client.post(
+                    url,
+                    headers=headers,
+                    json={"model": model, "input": batch},
+                )
+                resp.raise_for_status()
+                body = resp.json()
+                data = body.get("data") if isinstance(body, dict) else None
+                if not isinstance(data, list) or len(data) != len(batch):
+                    return None
+                data_sorted = sorted(data, key=lambda x: int(x.get("index", 0)))
+                for item in data_sorted:
+                    emb = item.get("embedding")
+                    if not isinstance(emb, list) or not emb:
+                        return None
+                    vectors.append([float(v) for v in emb])
+        return vectors
+    except Exception as exc:
+        logger.warning("外部 Embedding 调用失败：%s", type(exc).__name__)
+        return None
+
+
+async def fetch_external_rerank(
+    query: str,
+    documents: Sequence[str],
+    rerank_cfg: Dict[str, Any],
+    *,
+    top_n: int = 30,
+    timeout_sec: float = 25.0,
+) -> Optional[List[Tuple[int, float]]]:
+    """调用 SiliconFlow / Cohere / Jina 兼容 /v1/rerank 接口对候选纪要重排序。"""
+    if not query or not documents or not rerank_cfg.get("enabled"):
+        return None
+    url = str(rerank_cfg.get("baseUrl") or "").strip()
+    api_key = str(rerank_cfg.get("apiKey") or "").strip()
+    model = str(rerank_cfg.get("model") or "").strip()
+    if not url or not api_key or not model:
+        return None
+    if not url.endswith("/rerank"):
+        url = url.rstrip("/") + "/rerank"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=timeout_sec) as client:
+            resp = await client.post(
+                url,
+                headers=headers,
+                json={
+                    "model": model,
+                    "query": query[:1500],
+                    "documents": [str(d or "")[:1500] for d in documents],
+                    "top_n": min(top_n, len(documents)),
+                    "return_documents": False,
+                },
+            )
+            resp.raise_for_status()
+            body = resp.json()
+            results = body.get("results") if isinstance(body, dict) else None
+            if not isinstance(results, list):
+                return None
+            ranked: List[Tuple[int, float]] = []
+            for item in results:
+                if not isinstance(item, dict):
+                    continue
+                idx = int(item.get("index", -1))
+                score = float(item.get("relevance_score", item.get("score", 0.0)))
+                if 0 <= idx < len(documents):
+                    ranked.append((idx, round(score, 4)))
+            ranked.sort(key=lambda x: x[1], reverse=True)
+            return ranked
+    except Exception as exc:
+        logger.warning("外部 Rerank 调用失败：%s", type(exc).__name__)
+        return None
+
+
+async def build_vector_embeddings_for_session(
+    db: Session,
+    user: User,
+    session: ChatSession,
+    *,
+    force_rebuild: bool = False,
+) -> Dict[str, Any]:
+    """为当前世界线所有缺失（或过期）向量的纪要建立 Embedding 缓存。"""
+    aux = normalize_memory_aux_config(getattr(user, "memory_aux_config_json", "{}"))
+    emb_cfg = aux.get("embedding", {})
+    if not emb_cfg.get("enabled") or not emb_cfg.get("apiKey"):
+        return {"indexed": 0, "skipped": 0, "provider": "none", "message": "未启用外部 Embedding 配置，运行时将自动回退本地语义/混合算法"}
+
+    wl_id = get_active_worldline_id(session)
+    rows = load_session_memory_entries(db, session.id, wl_id)
+    target_model = str(emb_cfg.get("model") or "")
+    need_rows: List[ChatMemoryEntry] = []
+    for row in rows:
+        if force_rebuild or not (row.embedding_json or "").strip() or row.embedding_model != target_model:
+            need_rows.append(row)
+    if not need_rows:
+        return {"indexed": 0, "skipped": len(rows), "provider": target_model, "message": "所有纪要向量索引均已是最新"}
+
+    texts = [f"{r.title}：{r.summary}" for r in need_rows]
+    vectors = await fetch_external_embeddings(texts, emb_cfg)
+    if not vectors or len(vectors) != len(need_rows):
+        return {"indexed": 0, "skipped": len(rows), "provider": target_model, "error": "Embedding 接口调用失败，请检查地址、密钥与模型名"}
+
+    for row, vec in zip(need_rows, vectors):
+        row.embedding_json = json.dumps(vec, separators=(",", ":"))
+        row.embedding_model = target_model
+        row.updated_at = _now()
+    db.commit()
+    return {
+        "indexed": len(need_rows),
+        "skipped": len(rows) - len(need_rows),
+        "provider": target_model,
+        "message": f"已为 {len(need_rows)} 条纪要构建向量索引",
+    }
+
+
+def _recall_sync_for_turn(
+    *,
+    config: Dict[str, Any],
+    entries: List[Dict[str, Any]],
+    query_text: str,
+) -> Dict[str, Any]:
+    """同步零阻塞召回（适用于 hybrid / classic，或预览回退）。"""
+    mode = str(config.get("recallMode") or "hybrid")
+    tables = config.get("customTables") or []
+    static_tables = format_custom_tables_for_prompt(tables, inject_mode="static")
+    dynamic_tables = format_custom_tables_for_prompt(tables, inject_mode="dynamic")
+
+    if mode == "classic":
+        macro, recent, hits = recall_entries_classic(
+            entries,
+            macro_summary=config.get("macroSummary", ""),
+            keep_recent=int(config.get("classicKeepRecent", 15)),
+        )
+        static_mem = format_memory_entries_for_prompt(
+            recent,
+            macro_summary=macro,
+            mode_label=RECALL_MODE_META["classic"]["name"],
+        )
+        static_combined = "\n\n".join(x for x in (static_mem, static_tables) if x)
+        return {
+            "mode": "classic",
+            "effectiveMode": "classic",
+            "staticText": static_combined,
+            "dynamicText": dynamic_tables,
+            "selectedEntries": recent,
+            "hits": hits,
+            "fallbackReason": "",
+        }
+
+    selected, hits = recall_entries_hybrid(
+        entries,
+        query_text,
+        top_k=int(config.get("recallTopK", 20)),
+        min_score=float(config.get("hybridMinScore", 0.18)),
+        mmr_lambda=float(config.get("hybridMmrLambda", 0.78)),
+    )
+    dyn_mem = format_memory_entries_for_prompt(
+        selected,
+        mode_label=RECALL_MODE_META["hybrid"]["name"],
+    )
+    dyn_combined = "\n\n".join(x for x in (dyn_mem, dynamic_tables) if x)
+    return {
+        "mode": mode,
+        "effectiveMode": "hybrid",
+        "staticText": static_tables,
+        "dynamicText": dyn_combined,
+        "selectedEntries": selected,
+        "hits": hits,
+        "fallbackReason": "" if mode == "hybrid" else "sync_preview_fallback",
+    }
+
+
+async def resolve_vault_memory_for_turn_async(
+    db: Session,
+    user: User,
+    session: ChatSession,
+    *,
+    history_messages: Sequence[Dict[str, str]],
+    allow_remote_calls: bool = True,
+) -> Dict[str, Any]:
+    """为本轮对话执行结构化记忆库召回（完整支持五种召回模式 + 失败自动平滑回退混合算法）。"""
+    aux = normalize_memory_aux_config(getattr(user, "memory_aux_config_json", "{}"))
+    config = normalize_memory_db_config(
+        getattr(session, "memory_db_json", "{}"),
+        default_recall_mode=aux.get("defaultRecallMode", "hybrid"),
+    )
+    wl_id = get_active_worldline_id(session)
+    orm_rows = load_session_memory_entries(db, session.id, wl_id)
+    entries = [serialize_memory_entry(r) for r in orm_rows]
+    tables = config.get("customTables") or []
+    has_table_rows = any((t.get("enabled") is not False) and (t.get("rows") or []) for t in tables)
+
+    if not entries and not config.get("macroSummary", "").strip() and not has_table_rows:
+        return {
+            "mode": config["recallMode"],
+            "effectiveMode": config["recallMode"],
+            "staticText": "",
+            "dynamicText": "",
+            "selectedEntries": [],
+            "hits": [],
+            "fallbackReason": "",
+        }
+
+    # 拼装查询上下文：本轮用户输入 + 最近 2 轮对话（与文档混合算法规范对齐）
+    recent_slice = [m for m in history_messages[-5:] if (m.get("content") or "").strip()]
+    last_user_msg = next((m["content"] for m in reversed(history_messages) if m.get("role") == "user"), "")
+    query_text = "\n".join(clean_story_text_for_extraction(m.get("content", ""))[:600] for m in recent_slice)
+    mode = config["recallMode"]
+
+    if mode in ("classic", "hybrid") or not allow_remote_calls:
+        return _recall_sync_for_turn(config=config, entries=entries, query_text=query_text)
+
+    static_tables = format_custom_tables_for_prompt(tables, inject_mode="static")
+    dynamic_tables = format_custom_tables_for_prompt(tables, inject_mode="dynamic")
+    top_k = int(config.get("recallTopK", 20))
+
+    # ────────────── 模式 2：向量表格模式（vector） ──────────────
+    if mode == "vector":
+        vec_top_k = max(top_k, 30)
+        if len(entries) <= vec_top_k:
+            ordered = sorted(entries, key=lambda x: x["entryIndex"])
+            dyn_mem = format_memory_entries_for_prompt(ordered, mode_label="向量表格模式")
+            return {
+                "mode": "vector",
+                "effectiveMode": "vector",
+                "staticText": static_tables,
+                "dynamicText": "\n\n".join(x for x in (dyn_mem, dynamic_tables) if x),
+                "selectedEntries": ordered,
+                "hits": [{"id": e["id"], "entryIndex": e["entryIndex"], "title": e["title"], "score": 1.0, "reason": "纪要少于30条全量注入"} for e in ordered],
+                "fallbackReason": "",
+            }
+
+        ranked_pairs: List[Tuple[int, float]] = []
+        emb_cfg = aux.get("embedding", {})
+        if emb_cfg.get("enabled") and emb_cfg.get("apiKey"):
+            q_vecs = await fetch_external_embeddings([query_text or last_user_msg], emb_cfg)
+            if q_vecs:
+                q_vec = q_vecs[0]
+                target_model = str(emb_cfg.get("model") or "")
+                missing_idx = [
+                    i for i, r in enumerate(orm_rows)
+                    if not (r.embedding_json or "").strip() or r.embedding_model != target_model
+                ]
+                if missing_idx:
+                    new_vecs = await fetch_external_embeddings(
+                        [f"{orm_rows[i].title}：{orm_rows[i].summary}" for i in missing_idx],
+                        emb_cfg,
+                    )
+                    if new_vecs and len(new_vecs) == len(missing_idx):
+                        for i, vec in zip(missing_idx, new_vecs):
+                            orm_rows[i].embedding_json = json.dumps(vec, separators=(",", ":"))
+                            orm_rows[i].embedding_model = target_model
+                        db.commit()
+                for i, r in enumerate(orm_rows):
+                    if (r.embedding_json or "").strip():
+                        try:
+                            vec = json.loads(r.embedding_json)
+                            ranked_pairs.append((i, cosine_similarity(q_vec, vec)))
+                        except Exception:
+                            pass
+                ranked_pairs.sort(key=lambda x: x[1], reverse=True)
+
+        # 若无外部 Embedding，自动尝试本地 ONNX 语义模型
+        if not ranked_pairs:
+            local_ranked = rank_semantic_with_scores(
+                query_text or last_user_msg,
+                [f"{e['title']}：{e['summary']}" for e in entries],
+            )
+            ranked_pairs = [(idx, float(sc)) for idx, sc in local_ranked]
+
+        if not ranked_pairs:
+            fb = _recall_sync_for_turn(config={**config, "recallMode": "hybrid"}, entries=entries, query_text=query_text)
+            fb["mode"] = "vector"
+            fb["fallbackReason"] = "未配置可用 Embedding 服务，已自动平滑回退混合算法召回"
+            return fb
+
+        coarse = ranked_pairs[: min(60, len(ranked_pairs))]
+        rerank_cfg = aux.get("rerank", {})
+        if rerank_cfg.get("enabled") and rerank_cfg.get("apiKey"):
+            coarse_docs = [f"{entries[i]['title']}：{entries[i]['summary']}" for i, _ in coarse]
+            rr = await fetch_external_rerank(query_text or last_user_msg, coarse_docs, rerank_cfg, top_n=vec_top_k)
+            if rr:
+                final_pairs = [(coarse[pos][0], score) for pos, score in rr[:vec_top_k]]
+            else:
+                final_pairs = coarse[:vec_top_k]
+        else:
+            final_pairs = coarse[:vec_top_k]
+
+        final_pairs.sort(key=lambda pair: entries[pair[0]]["entryIndex"])
+        selected = [entries[i] for i, _ in final_pairs]
+        hits = [
+            {
+                "id": entries[i]["id"],
+                "entryIndex": entries[i]["entryIndex"],
+                "title": entries[i]["title"],
+                "score": round(score, 3),
+                "reason": "向量语义+重排召回" if rerank_cfg.get("enabled") else "向量语义召回",
+            }
+            for i, score in final_pairs
+        ]
+        dyn_mem = format_memory_entries_for_prompt(selected, mode_label="向量表格模式")
+        return {
+            "mode": "vector",
+            "effectiveMode": "vector",
+            "staticText": static_tables,
+            "dynamicText": "\n\n".join(x for x in (dyn_mem, dynamic_tables) if x),
+            "selectedEntries": selected,
+            "hits": hits,
+            "fallbackReason": "",
+        }
+
+    # ────────────── 模式 3 & 4：LLM 逻辑召回 / 交火模式 ──────────────
+    candidates = list(entries)
+    stage_note = "LLM 逻辑召回"
+    if mode == "crossfire":
+        threshold = int(config.get("crossfireThreshold", 200))
+        recent_keep = int(config.get("crossfireRecentKeep", 50))
+        if len(entries) >= threshold:
+            # 保底最近 50 条 + 较旧纪要向量/混合粗筛 + Rerank 收敛至 200 条目录
+            recent_tail = entries[-recent_keep:]
+            older_pool = entries[:-recent_keep]
+            older_budget = max(20, 200 - len(recent_tail))
+            older_selected, _ = recall_entries_hybrid(
+                older_pool,
+                query_text,
+                top_k=older_budget,
+                min_score=0.05,
+                mmr_lambda=0.85,
+            )
+            rerank_cfg = aux.get("rerank", {})
+            if rerank_cfg.get("enabled") and rerank_cfg.get("apiKey") and older_selected:
+                rr = await fetch_external_rerank(
+                    query_text or last_user_msg,
+                    [f"{e['title']}：{e['summary']}" for e in older_selected],
+                    rerank_cfg,
+                    top_n=older_budget,
+                )
+                if rr:
+                    older_selected = [older_selected[pos] for pos, _ in rr]
+            seen_ids = {e["id"] for e in recent_tail}
+            merged_cands = [e for e in older_selected if e["id"] not in seen_ids] + recent_tail
+            merged_cands.sort(key=lambda x: x["entryIndex"])
+            candidates = merged_cands[:200]
+            stage_note = f"交火模式（粗筛 {len(candidates)} → LLM 精选）"
+        else:
+            stage_note = f"交火模式（未达 {threshold} 门槛，直接 LLM 精选）"
+
+    user_snap, model_snap, _label = resolve_aux_llm_target(db, user, purpose="recall")
+    if user_snap is None:
+        fb = _recall_sync_for_turn(config={**config, "recallMode": "hybrid"}, entries=entries, query_text=query_text)
+        fb["mode"] = mode
+        fb["fallbackReason"] = "未配置可用召回模型，已自动平滑回退混合算法召回"
+        return fb
+
+    prompts = build_llm_logic_recall_prompt(
+        candidates=candidates,
+        user_input=last_user_msg,
+        recent_dialogue=query_text,
+        top_k=top_k,
+    )
+    try:
+        raw, _billing = await run_aux_llm_completion(
+            user_id=user.id,
+            user_snapshot=user_snap,
+            model_snapshot=model_snap,
+            messages=prompts,
+            temperature=0.1,
+            max_tokens=512,
+            timeout_sec=35.0,
+        )
+        parsed = extract_json_object_from_llm(raw)
+        raw_indices = parsed.get("selectedIndices") if isinstance(parsed, dict) else None
+        reason_text = str(parsed.get("reason") or stage_note)[:120] if isinstance(parsed, dict) else stage_note
+        if not isinstance(raw_indices, list):
+            raise ValueError("召回模型未返回有效 selectedIndices")
+        wanted: Set[int] = set()
+        for val in raw_indices[:top_k]:
+            try:
+                wanted.add(int(str(val).lstrip("#").strip()))
+            except (TypeError, ValueError):
+                continue
+        selected = [e for e in candidates if e["entryIndex"] in wanted]
+        if not selected:
+            raise ValueError("召回编码未命中候选目录")
+        selected.sort(key=lambda x: x["entryIndex"])
+        hits = [
+            {
+                "id": e["id"],
+                "entryIndex": e["entryIndex"],
+                "title": e["title"],
+                "score": 1.0,
+                "reason": reason_text,
+            }
+            for e in selected
+        ]
+        dyn_mem = format_memory_entries_for_prompt(selected, mode_label=stage_note)
+        return {
+            "mode": mode,
+            "effectiveMode": mode,
+            "staticText": static_tables,
+            "dynamicText": "\n\n".join(x for x in (dyn_mem, dynamic_tables) if x),
+            "selectedEntries": selected,
+            "hits": hits,
+            "fallbackReason": "",
+        }
+    except Exception as exc:
+        logger.warning("LLM 逻辑/交火召回异常，平滑降级混合算法：%s", exc)
+        fb = _recall_sync_for_turn(config={**config, "recallMode": "hybrid"}, entries=entries, query_text=query_text)
+        fb["mode"] = mode
+        fb["fallbackReason"] = f"召回模型异常({type(exc).__name__})，已平滑降级混合算法"
+        return fb
+
+
+def _extract_msg_text(msg: ChatMessageEntity) -> str:
+    try:
+        branches = json.loads(msg.branches_json or '[""]')
+        if not isinstance(branches, list) or not branches:
+            return ""
+        idx = max(0, min(int(msg.active_branch_index or 0), len(branches) - 1))
+        return str(branches[idx] or "").strip()
+    except Exception:
+        return ""
+
+
+async def extract_memory_for_range(
+    db: Session,
+    user: User,
+    session: ChatSession,
+    character: Character,
+    *,
+    start_seq: Optional[int] = None,
+    end_seq: Optional[int] = None,
+    use_llm: bool = True,
+    respect_skip_latest: bool = False,
+) -> Dict[str, Any]:
+    """对指定楼层区间执行结构化填表提取（写入 ChatMemoryEntry + 增量更新多维表）。"""
+    aux = normalize_memory_aux_config(getattr(user, "memory_aux_config_json", "{}"))
+    config = normalize_memory_db_config(
+        getattr(session, "memory_db_json", "{}"),
+        default_recall_mode=aux.get("defaultRecallMode", "hybrid"),
+    )
+    wl_id = get_active_worldline_id(session)
+    all_rows = list(
+        db.scalars(
+            select(ChatMessageEntity)
+            .where(ChatMessageEntity.chat_id == session.id, ChatMessageEntity.status == "done")
+            .order_by(ChatMessageEntity.seq.asc())
+        ).all()
+    )
+    if not all_rows:
+        return {"created": 0, "tablesUpdated": False, "lastExtractedSeq": config["lastExtractedSeq"], "usedLlm": False}
+
+    effective_rows = all_rows
+    if respect_skip_latest and config["skipLatestTurns"] > 0:
+        # 按 AI 回复楼层跳过最新 N 轮（防重 Roll 核心策略）
+        ai_seqs = [r.seq for r in all_rows if r.role == "assistant"]
+        if len(ai_seqs) <= config["skipLatestTurns"]:
+            return {"created": 0, "tablesUpdated": False, "lastExtractedSeq": config["lastExtractedSeq"], "usedLlm": False, "skippedForRerollGuard": True}
+        cutoff_seq = ai_seqs[-(config["skipLatestTurns"] + 1)]
+        effective_rows = [r for r in all_rows if r.seq <= cutoff_seq]
+
+    if start_seq is not None:
+        effective_rows = [r for r in effective_rows if r.seq >= start_seq]
+    else:
+        effective_rows = [r for r in effective_rows if r.seq > config["lastExtractedSeq"]]
+    if end_seq is not None:
+        effective_rows = [r for r in effective_rows if r.seq <= end_seq]
+
+    dialogue_slice = [
+        {"seq": int(r.seq or 0), "role": r.role, "content": _extract_msg_text(r)}
+        for r in effective_rows
+        if _extract_msg_text(r) and _extract_msg_text(r) != "（已中断生成）"
+    ]
+    if not dialogue_slice:
+        return {"created": 0, "tablesUpdated": False, "lastExtractedSeq": config["lastExtractedSeq"], "usedLlm": False}
+
+    # 按 batchTurns 分批处理（1 轮 ≈ 2 条消息），避免一次性输入太长
+    batch_msg_size = max(4, int(config.get("batchTurns", 3)) * 2)
+    existing_orm = load_session_memory_entries(db, session.id, wl_id)
+    next_index = (max((int(r.entry_index or 0) for r in existing_orm), default=0)) + 1
+    existing_serialized = [serialize_memory_entry(r) for r in existing_orm]
+
+    user_snap, model_snap, _label = resolve_aux_llm_target(db, user, purpose="extract") if use_llm else (None, None, "")
+    created_entries: List[Dict[str, Any]] = []
+    tables_updated = False
+    used_llm = False
+
+    for offset in range(0, len(dialogue_slice), batch_msg_size):
+        batch = dialogue_slice[offset : offset + batch_msg_size]
+        b_start = batch[0]["seq"]
+        b_end = batch[-1]["seq"]
+        parsed_entries: List[Dict[str, Any]] = []
+        table_patch: Optional[Dict[str, Any]] = None
+
+        if user_snap is not None:
+            prompts = build_extraction_prompt(
+                char_name=character.name,
+                user_name=user.nickname or "旅人",
+                dialogue_slice=batch,
+                existing_entries=existing_serialized,
+                custom_tables=config["customTables"],
+                include_recall_tags=True,
+                include_tags=config.get("extractTagsInclude") or (),
+                exclude_tags=config.get("extractTagsExclude") or (),
+            )
+            try:
+                raw, _billing = await run_aux_llm_completion(
+                    user_id=user.id,
+                    user_snapshot=user_snap,
+                    model_snapshot=model_snap,
+                    messages=prompts,
+                    temperature=0.2,
+                    max_tokens=2048,
+                    timeout_sec=75.0,
+                )
+                obj = extract_json_object_from_llm(raw)
+                if isinstance(obj, dict):
+                    used_llm = True
+                    raw_ents = obj.get("entries")
+                    if isinstance(raw_ents, list):
+                        for item in raw_ents[:4]:
+                            if isinstance(item, dict) and str(item.get("summary") or "").strip():
+                                parsed_entries.append(item)
+                    if isinstance(obj.get("tableUpdates"), dict):
+                        table_patch = obj["tableUpdates"]
+            except Exception as exc:
+                logger.warning("记忆库 LLM 填表失败，改用本地启发式兜底：%s", exc)
+
+        if not parsed_entries:
+            fallback = build_offline_heuristic_entry(
+                batch,
+                char_name=character.name,
+                user_name=user.nickname or "旅人",
+                include_tags=config.get("extractTagsInclude") or (),
+                exclude_tags=config.get("extractTagsExclude") or (),
+            )
+            if fallback:
+                parsed_entries.append(fallback)
+
+        for item in parsed_entries:
+            ent_row = ChatMemoryEntry(
+                chat_id=session.id,
+                worldline_id=wl_id,
+                entry_index=next_index,
+                source_start_seq=b_start,
+                source_end_seq=b_end,
+                title=str(item.get("title") or f"L{b_start}-L{b_end} 剧情纪要").strip()[:160],
+                summary=str(item.get("summary") or "").strip()[:1200],
+                recall_tags_json=json.dumps(item.get("recallTags") or [], ensure_ascii=False),
+                entities_json=json.dumps(item.get("entities") or [], ensure_ascii=False),
+                importance=max(1, min(5, int(item.get("importance") or 3))),
+                locked=False,
+                archived_in_macro=False,
+            )
+            db.add(ent_row)
+            db.flush()
+            ser = serialize_memory_entry(ent_row)
+            created_entries.append(ser)
+            existing_serialized.append(ser)
+            next_index += 1
+
+        if table_patch:
+            config["customTables"] = apply_table_updates(
+                config["customTables"],
+                table_patch,
+                source_seq=b_end,
+            )
+            tables_updated = True
+
+        config["lastExtractedSeq"] = max(config["lastExtractedSeq"], b_end)
+
+    session.memory_db_json = json.dumps(config, ensure_ascii=False)
+    session.memory_version += 1
+    db.commit()
+    return {
+        "created": len(created_entries),
+        "entries": created_entries,
+        "tablesUpdated": tables_updated,
+        "lastExtractedSeq": config["lastExtractedSeq"],
+        "usedLlm": used_llm,
+    }
+
+
+async def backfill_memory_for_mode(
+    db: Session,
+    user: User,
+    session: ChatSession,
+    *,
+    target_mode: str,
+) -> Dict[str, Any]:
+    """模式切换数据补齐：
+    - 切入 hybrid：仅基于已有纪要行分批补充缺失的「召回标签」与实体（不携带聊天上下文与世界书）；
+    - 切入 classic：将超出最近 classicKeepRecent 条的旧纪要压缩归并进 macroSummary；
+    - 切入 vector / crossfire：构建缺失的向量索引。
+    """
+    aux = normalize_memory_aux_config(getattr(user, "memory_aux_config_json", "{}"))
+    config = normalize_memory_db_config(
+        getattr(session, "memory_db_json", "{}"),
+        default_recall_mode=aux.get("defaultRecallMode", "hybrid"),
+    )
+    wl_id = get_active_worldline_id(session)
+    rows = load_session_memory_entries(db, session.id, wl_id)
+
+    if target_mode == "hybrid":
+        missing = [r for r in rows if not json.loads(r.recall_tags_json or "[]")]
+        if not missing:
+            return {"updated": 0, "message": "所有纪要均已包含召回标签"}
+        user_snap, model_snap, _ = resolve_aux_llm_target(db, user, purpose="extract")
+        updated = 0
+        for offset in range(0, len(missing), 15):
+            batch = missing[offset : offset + 15]
+            applied_llm = False
+            if user_snap is not None:
+                prompts = build_tag_backfill_prompt([serialize_memory_entry(r) for r in batch])
+                try:
+                    raw, _ = await run_aux_llm_completion(
+                        user_id=user.id,
+                        user_snapshot=user_snap,
+                        model_snapshot=model_snap,
+                        messages=prompts,
+                        temperature=0.1,
+                        max_tokens=1536,
+                        timeout_sec=60.0,
+                    )
+                    obj = extract_json_object_from_llm(raw)
+                    items = obj.get("items") if isinstance(obj, dict) else None
+                    if isinstance(items, list):
+                        by_idx = {int(x.get("entryIndex", -1)): x for x in items if isinstance(x, dict)}
+                        for r in batch:
+                            hit = by_idx.get(r.entry_index)
+                            if hit and hit.get("recallTags"):
+                                r.recall_tags_json = json.dumps(hit["recallTags"][:12], ensure_ascii=False)
+                                if hit.get("entities"):
+                                    r.entities_json = json.dumps(hit["entities"][:10], ensure_ascii=False)
+                                r.updated_at = _now()
+                                updated += 1
+                                applied_llm = True
+                except Exception as exc:
+                    logger.warning("LLM 补齐召回标签失败，回退本地抽取：%s", exc)
+            if not applied_llm:
+                for r in batch:
+                    heur = build_offline_heuristic_entry(
+                        [{"seq": r.source_end_seq, "role": "assistant", "content": f"{r.title} {r.summary}"}],
+                        char_name="",
+                        user_name="",
+                    )
+                    if heur:
+                        r.recall_tags_json = json.dumps(heur["recallTags"], ensure_ascii=False)
+                        if not json.loads(r.entities_json or "[]"):
+                            r.entities_json = json.dumps(heur["entities"], ensure_ascii=False)
+                        r.updated_at = _now()
+                        updated += 1
+        session.memory_version += 1
+        db.commit()
+        return {"updated": updated, "message": f"已为 {updated} 条历史纪要补齐召回标签"}
+
+    if target_mode == "classic":
+        keep_n = int(config.get("classicKeepRecent", 15))
+        unarchived = [r for r in rows if not r.archived_in_macro]
+        if len(unarchived) <= keep_n:
+            return {"updated": 0, "macroSummary": config["macroSummary"], "message": f"当前未归档纪要仅 {len(unarchived)} 条，无需压缩大总结"}
+        to_archive = unarchived[:-keep_n]
+        user_snap, model_snap, _ = resolve_aux_llm_target(db, user, purpose="extract")
+        new_macro = ""
+        if user_snap is not None:
+            prompts = build_macro_summary_prompt(config["macroSummary"], [serialize_memory_entry(r) for r in to_archive])
+            try:
+                raw, _ = await run_aux_llm_completion(
+                    user_id=user.id,
+                    user_snapshot=user_snap,
+                    model_snapshot=model_snap,
+                    messages=prompts,
+                    temperature=0.2,
+                    max_tokens=1536,
+                    timeout_sec=60.0,
+                )
+                new_macro = clean_story_text_for_extraction(raw)[:6000]
+            except Exception as exc:
+                logger.warning("经典大总结归并失败，回退拼接压缩：%s", exc)
+        if not new_macro:
+            joined = "\n".join(f"- {r.title}：{r.summary[:140]}" for r in to_archive)
+            new_macro = (f"{config['macroSummary']}\n{joined}" if config["macroSummary"] else joined).strip()[:6000]
+        for r in to_archive:
+            r.archived_in_macro = True
+            r.updated_at = _now()
+        config["macroSummary"] = new_macro
+        session.memory_db_json = json.dumps(config, ensure_ascii=False)
+        session.memory_version += 1
+        db.commit()
+        return {"updated": len(to_archive), "macroSummary": new_macro, "message": f"已将 {len(to_archive)} 条早期纪要压缩入经典大总结"}
+
+    if target_mode in ("vector", "crossfire"):
+        return await build_vector_embeddings_for_session(db, user, session)
+
+    return {"updated": 0, "message": "当前模式无需额外补齐"}
+
+
+def set_messages_hidden_state(
+    db: Session,
+    session: ChatSession,
+    *,
+    start_index: int,
+    end_index: int,
+    hidden: bool,
+    by_seq: bool = False,
+) -> Dict[str, Any]:
+    """按消息序号(0-based index 或 seq)真实持久化楼层隐藏状态（供主聊天上下文压缩与导演插件共用）。"""
+    rows = list(
+        db.scalars(
+            select(ChatMessageEntity)
+            .where(ChatMessageEntity.chat_id == session.id)
+            .order_by(ChatMessageEntity.seq.asc())
+        ).all()
+    )
+    if not rows:
+        return {"updated": 0, "totalMessages": 0, "hiddenCount": 0}
+
+    lo = min(start_index, end_index)
+    hi = max(start_index, end_index)
+    updated = 0
+    hidden_count = 0
+    for idx, row in enumerate(rows):
+        key = int(row.seq or 0) if by_seq else idx
+        try:
+            meta = json.loads(row.meta_json or "{}")
+            if not isinstance(meta, dict):
+                meta = {}
+        except Exception:
+            meta = {}
+        cur_hidden = bool(meta.get("is_hidden", False))
+        if lo <= key <= hi:
+            if cur_hidden != hidden:
+                meta["is_hidden"] = bool(hidden)
+                if hidden:
+                    meta["hiddenAt"] = _now().isoformat()
+                else:
+                    meta.pop("hiddenAt", None)
+                row.meta_json = json.dumps(meta, ensure_ascii=False)
+                updated += 1
+                cur_hidden = hidden
+        if cur_hidden:
+            hidden_count += 1
+    if updated > 0:
+        session.memory_version += 1
+        db.commit()
+    return {
+        "updated": updated,
+        "totalMessages": len(rows),
+        "hiddenCount": hidden_count,
+    }
+
+
+def set_messages_hidden_by_ids(
+    db: Session,
+    session: ChatSession,
+    *,
+    message_ids: Sequence[str],
+    hidden: bool,
+) -> Dict[str, Any]:
+    """按精确消息 ID 列表更新隐藏状态（彻底消除长会话分页/切片下的沙盒索引错位问题）。"""
+    wanted = {str(mid).strip() for mid in message_ids if str(mid).strip()}
+    rows = list(
+        db.scalars(
+            select(ChatMessageEntity)
+            .where(ChatMessageEntity.chat_id == session.id)
+            .order_by(ChatMessageEntity.seq.asc())
+        ).all()
+    )
+    updated = 0
+    hidden_count = 0
+    for row in rows:
+        try:
+            meta = json.loads(row.meta_json or "{}")
+            if not isinstance(meta, dict):
+                meta = {}
+        except Exception:
+            meta = {}
+        cur_hidden = bool(meta.get("is_hidden", False))
+        if row.id in wanted:
+            if cur_hidden != hidden:
+                meta["is_hidden"] = bool(hidden)
+                if hidden:
+                    meta["hiddenAt"] = _now().isoformat()
+                else:
+                    meta.pop("hiddenAt", None)
+                row.meta_json = json.dumps(meta, ensure_ascii=False)
+                updated += 1
+                cur_hidden = hidden
+        if cur_hidden:
+            hidden_count += 1
+    if updated > 0:
+        session.memory_version += 1
+        db.commit()
+    return {
+        "updated": updated,
+        "totalMessages": len(rows),
+        "hiddenCount": hidden_count,
+    }
+
+
+async def compress_chat_context_for_plugins(
+    db: Session,
+    user: User,
+    session: ChatSession,
+    character: Character,
+    *,
+    keep_recent_messages: int = 8,
+    reserve_plugin_tokens: Optional[int] = None,
+    use_llm: bool = True,
+    enable_compact_mode: bool = True,
+) -> Dict[str, Any]:
+    """一键压缩旧楼层上下文（专治「上下文过长无法配合导演插件使用」）：
+    1. 找出除最近 keep_recent_messages 条外的所有未隐藏旧楼层；
+    2. 将未归档入记忆库的旧楼层提取为结构化纪要（含召回标签）并持久化到 ChatMemoryEntry；
+    3. 标记这些旧楼层 meta_json.is_hidden = True（聊天界面照常可查阅、可随时一键展开，发送给正文模型和插件时跳过）；
+    4. 同步开启 compactContextEnabled 并可设定 reservePluginTokens，立即为导演插件腾出大量 Token 预算！
+    """
+    keep_n = max(2, min(60, int(keep_recent_messages)))
+    rows = list(
+        db.scalars(
+            select(ChatMessageEntity)
+            .where(ChatMessageEntity.chat_id == session.id, ChatMessageEntity.status == "done")
+            .order_by(ChatMessageEntity.seq.asc())
+        ).all()
+    )
+    if len(rows) <= keep_n:
+        # 即使消息还不多，仍保存紧凑窗口与插件预算预留设置
+        aux = normalize_memory_aux_config(getattr(user, "memory_aux_config_json", "{}"))
+        config = normalize_memory_db_config(
+            getattr(session, "memory_db_json", "{}"),
+            default_recall_mode=aux.get("defaultRecallMode", "hybrid"),
+        )
+        if enable_compact_mode:
+            config["compactContextEnabled"] = True
+            config["compactKeepRecentMessages"] = keep_n
+        if reserve_plugin_tokens is not None:
+            config["reservePluginTokens"] = max(0, min(64000, int(reserve_plugin_tokens)))
+        session.memory_db_json = json.dumps(config, ensure_ascii=False)
+        db.commit()
+        return {
+            "compressedMessages": 0,
+            "createdEntries": 0,
+            "savedTokensEstimate": 0,
+            "hiddenCount": sum(1 for r in rows if _is_row_hidden(r)),
+            "keepRecentMessages": keep_n,
+            "message": f"当前会话共 {len(rows)} 条消息，未超过保留条数 {keep_n}，已为你保存紧凑上下文与插件预算配置",
+        }
+
+    older_rows = rows[:-keep_n]
+    unhidden_older = [r for r in older_rows if not _is_row_hidden(r)]
+    saved_tokens = sum(estimate_text_tokens(_extract_msg_text(r)) for r in unhidden_older)
+
+    extract_res = {"created": 0, "usedLlm": False}
+    if unhidden_older:
+        start_seq = int(unhidden_older[0].seq or 0)
+        end_seq = int(unhidden_older[-1].seq or 0)
+        extract_res = await extract_memory_for_range(
+            db,
+            user,
+            session,
+            character,
+            start_seq=start_seq,
+            end_seq=end_seq,
+            use_llm=use_llm,
+            respect_skip_latest=False,
+        )
+
+    hide_res = set_messages_hidden_state(
+        db,
+        session,
+        start_index=0,
+        end_index=len(older_rows) - 1,
+        hidden=True,
+        by_seq=False,
+    )
+
+    aux = normalize_memory_aux_config(getattr(user, "memory_aux_config_json", "{}"))
+    config = normalize_memory_db_config(
+        getattr(session, "memory_db_json", "{}"),
+        default_recall_mode=aux.get("defaultRecallMode", "hybrid"),
+    )
+    if enable_compact_mode:
+        config["compactContextEnabled"] = True
+        config["compactKeepRecentMessages"] = keep_n
+    if reserve_plugin_tokens is not None:
+        config["reservePluginTokens"] = max(0, min(64000, int(reserve_plugin_tokens)))
+    session.memory_db_json = json.dumps(config, ensure_ascii=False)
+    session.memory_version += 1
+    db.commit()
+
+    return {
+        "compressedMessages": len(unhidden_older),
+        "createdEntries": int(extract_res.get("created") or 0),
+        "usedLlm": bool(extract_res.get("usedLlm", False)),
+        "savedTokensEstimate": saved_tokens,
+        "hiddenCount": hide_res["hiddenCount"],
+        "totalMessages": len(rows),
+        "keepRecentMessages": keep_n,
+        "reservePluginTokens": config["reservePluginTokens"],
+        "message": f"已将 {len(unhidden_older)} 条旧楼层压缩为 {extract_res.get('created', 0)} 条结构化纪要并隐藏，预计释放约 {saved_tokens} Token 上下文空间",
+    }
+
+
+def _is_row_hidden(row: ChatMessageEntity) -> bool:
+    try:
+        meta = json.loads(getattr(row, "meta_json", "{}") or "{}")
+        return bool(isinstance(meta, dict) and meta.get("is_hidden", False))
+    except Exception:
+        return False
+
+
+def rollback_memory_entries_after_seq(
+    db: Session,
+    chat_id: str,
+    worldline_id: str,
+    max_seq: int,
+) -> int:
+    """删楼或回滚时，自动清理 source_end_seq > max_seq 且未锁定的记忆条目，保持与楼层严格一致。"""
+    res = db.execute(
+        delete(ChatMemoryEntry).where(
+            ChatMemoryEntry.chat_id == chat_id,
+            ChatMemoryEntry.worldline_id == worldline_id,
+            ChatMemoryEntry.locked.is_(False),
+            ChatMemoryEntry.source_end_seq > max_seq,
+        )
+    )
+    return int(res.rowcount or 0)
+
+
+async def _background_extract_worker(chat_id: str, user_id: str) -> None:
+    try:
+        with SessionLocal() as db:
+            session = db.get(ChatSession, chat_id)
+            if session is None or session.user_id != user_id:
+                return
+            user = db.get(User, user_id)
+            character = db.get(Character, session.character_id)
+            if user is None or character is None:
+                return
+            aux = normalize_memory_aux_config(getattr(user, "memory_aux_config_json", "{}"))
+            config = normalize_memory_db_config(
+                getattr(session, "memory_db_json", "{}"),
+                default_recall_mode=aux.get("defaultRecallMode", "hybrid"),
+            )
+            if not config.get("autoExtract"):
+                return
+            # 统计上次提取后新增的已完成 AI 回复轮数
+            ai_count = int(
+                db.scalar(
+                    select(func.count(ChatMessageEntity.id)).where(
+                        ChatMessageEntity.chat_id == chat_id,
+                        ChatMessageEntity.role == "assistant",
+                        ChatMessageEntity.status == "done",
+                        ChatMessageEntity.seq > int(config.get("lastExtractedSeq", 0)),
+                    )
+                )
+                or 0
+            )
+            needed = int(config.get("extractInterval", 2)) + int(config.get("skipLatestTurns", 1))
+            if ai_count < needed:
+                return
+            await extract_memory_for_range(
+                db,
+                user,
+                session,
+                character,
+                use_llm=True,
+                respect_skip_latest=True,
+            )
+    except Exception as exc:
+        logger.warning("后台结构化记忆自动填表异常(chat=%s)：%s", chat_id, exc)
+
+
+def schedule_memory_extraction(chat_id: str, user_id: str) -> None:
+    """在每轮生成完成后非阻塞调度后台结构化填表（按 chat_id 去重防并发冲突，支持同步线程安全派发）。"""
+    existing = _EXTRACTION_TASKS.get(chat_id)
+    if existing is not None and not existing.done():
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        main_loop = _MAIN_EVENT_LOOP
+        if main_loop is not None and main_loop.is_running():
+            main_loop.call_soon_threadsafe(schedule_memory_extraction, chat_id, user_id)
+        return
+    task = loop.create_task(_background_extract_worker(chat_id, user_id))
+    _EXTRACTION_TASKS[chat_id] = task
+    task.add_done_callback(lambda _: _EXTRACTION_TASKS.pop(chat_id, None))

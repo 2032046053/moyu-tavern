@@ -265,6 +265,12 @@ def build_tavern_messages(
     banned_phrases: Optional[List[str]] = None,
     inline_image_prompt_protocol: str = "",
     mvu_state_json: str = "",
+    vault_static_memory: str = "",
+    vault_dynamic_memory: str = "",
+    compact_keep_messages: Optional[int] = None,
+    reserve_plugin_tokens: int = 0,
+    agent_selected_keys: Optional[set] = None,
+    agent_managed_keys: Optional[set] = None,
 ) -> List[Dict[str, str]]:
     """基于预设编排管道（Prompt Orchestration Pipeline）与 KV-Cache 静态前缀保护组装最终 messages：
     1. 遍历 preset.prompts：
@@ -348,6 +354,8 @@ def build_tavern_messages(
         max_static_chars=lore_static_cap,
         max_dynamic_chars=lore_dynamic_cap,
         history=lore_scan_history,
+        agent_selected_keys=agent_selected_keys,
+        agent_managed_keys=agent_managed_keys,
     )
     static_entries = [] if "worldbook_constant" in excluded else zones["static"]
     dynamic_entries = [] if "worldbook_dynamic" in excluded else zones["dynamic"]
@@ -527,12 +535,16 @@ def build_tavern_messages(
 
     if archived_summary:
         _append_or_merge_prefix(prefix_messages, "system", "【自动分块剧情摘要】\n" + archived_summary)
+    if vault_static_memory.strip() and "memory_summary" not in excluded:
+        _append_or_merge_prefix(prefix_messages, "system", vault_static_memory.strip())
     if memory_note.strip():
         _append_or_merge_prefix(prefix_messages, "system", "【本会话剧情记忆】\n" + memory_note.strip())
 
-    # 本轮检索结果随用户输入变化，放在历史之后、预设后置指令之前。
+    # 本轮检索结果随用户输入变化，放在历史之后、预设后置指令之前（100% 保护静态前缀 KV-Cache）。
     recalled_messages = []
-    if archived_history:
+    if vault_dynamic_memory.strip() and "memory_summary" not in excluded:
+        recalled_messages.append({"role": "system", "content": vault_dynamic_memory.strip()})
+    if archived_history and not vault_dynamic_memory.strip():
         query = next((m["content"] for m in reversed(clean_history) if m["role"] == "user"), "")
         archived = clean_prompt_history(archived_history, keep_recent=0, filters=filters)
         excerpt, mem_hits = build_history_memory_with_hits(archived, query, 750)
@@ -546,14 +558,19 @@ def build_tavern_messages(
         + sum(len(m["content"]) for m in suffix_messages)
         + sum(len(item[3]) for item in depth_injections)
     )
-    history_budget = max(2000, max_context_chars - fixed_overhead)
-    selected_history = _chunked_evict_history(clean_history, history_budget)
+    # 若开启紧凑正文窗口（0TK 压缩），强制只发送最近 compact_keep_messages 条完整正文，更早剧情全交记忆库按需召回
+    working_history = clean_history
+    if compact_keep_messages is not None and compact_keep_messages >= 2 and len(clean_history) > compact_keep_messages:
+        working_history = clean_history[-compact_keep_messages:]
+    plugin_reserve_chars = max(0, int(reserve_plugin_tokens or 0)) * 2
+    history_budget = max(2000, max_context_chars - fixed_overhead - plugin_reserve_chars)
+    selected_history = _chunked_evict_history(working_history, history_budget)
 
-    if "memory_summary" not in excluded and len(selected_history) < len(clean_history):
+    if "memory_summary" not in excluded and not vault_dynamic_memory.strip() and len(selected_history) < len(working_history):
         # 只有实际超出窗口时才为历史摘录预留空间，短对话维持原有编排。
         reserve = min(1000, history_budget // 5)
-        candidate_history = _chunked_evict_history(clean_history, history_budget - reserve)
-        archived = clean_history[:len(clean_history) - len(candidate_history)]
+        candidate_history = _chunked_evict_history(working_history, history_budget - reserve)
+        archived = working_history[:len(working_history) - len(candidate_history)]
         query = next((m["content"] for m in reversed(candidate_history) if m["role"] == "user"), "")
         room = history_budget - sum(len(m["content"]) for m in candidate_history)
         excerpt, mem_hits = build_history_memory_with_hits(archived, query, min(room, reserve))
@@ -664,11 +681,12 @@ def build_tavern_messages(
     history_ids = {id(m) for m in selected_history}
     prefix_ids = {id(m) for m in prefix_messages}
     if input_limit is not None:
+        effective_input_limit = max(512, input_limit - max(0, int(reserve_plugin_tokens or 0))) if reserve_plugin_tokens else input_limit
         protected = {id(m) for m in messages if id(m) not in history_ids}
         if selected_history:
             protected.add(id(selected_history[-1]))
         try:
-            messages = enforce_prompt_budget(messages, input_limit, protected)
+            messages = enforce_prompt_budget(messages, effective_input_limit, protected)
         except ValueError:
             if not preview_only:
                 raise

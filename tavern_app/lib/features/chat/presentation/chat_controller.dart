@@ -855,6 +855,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       speakerName: m['speakerName']?.toString(),
       speakerAvatar: m['speakerAvatar']?.toString(),
       speakerAccentHex: m['speakerAccentHex']?.toString(),
+      isHidden: m['isHidden'] == true,
       voiceDurationSec: (m['voiceDurationSec'] as num?)?.toInt(),
       createdAt: DateTime.tryParse((m['createdAt'] ?? '').toString()) ??
           DateTime.now(),

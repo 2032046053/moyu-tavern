@@ -40,6 +40,7 @@ class _DesktopChatHeaderBar extends StatelessWidget {
     this.onOpenImpersonate,
     this.onStartNewChat,
     this.onOpenCardStatusHud,
+    this.onOpenMemoryVault,
     this.onOpenRegexWorkshop,
     this.onImportJsonl,
     this.compactChrome = false,
@@ -82,6 +83,7 @@ class _DesktopChatHeaderBar extends StatelessWidget {
   final VoidCallback? onOpenImpersonate;
   final VoidCallback? onStartNewChat;
   final VoidCallback? onOpenCardStatusHud;
+  final VoidCallback? onOpenMemoryVault;
   final VoidCallback? onOpenRegexWorkshop;
   final VoidCallback? onImportJsonl;
   final bool compactChrome;
@@ -520,6 +522,9 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                     case 'card_status_hud':
                       onOpenCardStatusHud?.call();
                       break;
+                    case 'memory_vault':
+                      onOpenMemoryVault?.call();
+                      break;
                     case 'regex_workshop':
                       onOpenRegexWorkshop?.call();
                       break;
@@ -726,6 +731,14 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                         label: '角色状态栏与卡内扩展',
                         badge: 'HUD',
                         tint: const Color(0xFFFB7299),
+                      ),
+                    if (onOpenMemoryVault != null)
+                      buildToolItem(
+                        value: 'memory_vault',
+                        icon: Icons.auto_awesome_motion_rounded,
+                        label: '记忆工坊 · 压缩上下文（导演适配）',
+                        badge: '记忆',
+                        tint: const Color(0xFF8B5CF6),
                       ),
                     if (onOpenRegexWorkshop != null)
                       buildToolItem(

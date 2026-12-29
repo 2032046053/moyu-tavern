@@ -232,6 +232,9 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
                 ? e['matchWholeWords'] as bool
                 : null,
             entryScanDepth: (e['entryScanDepth'] as num?)?.toInt(),
+            skillSummary: (e['skillSummary'] ?? '').toString(),
+            triggerWhen: (e['triggerWhen'] ?? '').toString(),
+            skillSource: (e['skillSource'] ?? '').toString(),
           );
           }).toList()
         : <WorldbookEntryModel>[];
@@ -907,6 +910,9 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
                 : null,
             entryScanDepth: (item['entryScanDepth'] as num?)?.toInt() ??
                 (item['scanDepth'] as num?)?.toInt(),
+            skillSummary: (item['skillSummary'] ?? '').toString(),
+            triggerWhen: (item['triggerWhen'] ?? '').toString(),
+            skillSource: (item['skillSource'] ?? '').toString(),
           ),
         );
         i++;

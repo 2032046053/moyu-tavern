@@ -48,6 +48,7 @@ from ..engine.user_regex import collect_user_regex_scripts
 from ..models.entities import (
     ArchivedMemoryBlock,
     Character,
+    ChatMemoryEntry,
     ChatMessageEntity,
     ChatRequestReceipt,
     ChatSession,
@@ -139,6 +140,7 @@ def _snapshot_memory(session: ChatSession) -> Dict[str, Any]:
     return {
         "storyStateJson": session.story_state_json,
         "mvuStateJson": getattr(session, "mvu_state_json", "{}") or "{}",
+        "memoryDbJson": getattr(session, "memory_db_json", "{}") or "{}",
         "memoryNote": session.memory_note,
         "mergedSummary": session.merged_summary,
         "mergedDigest": session.merged_digest,
@@ -166,8 +168,10 @@ def _build_compiler_blocks(
 ) -> List[Dict[str, Any]]:
     """把会话全部 Prompt 组件拆解为结构化分块，供上下文编译器 AST 可视化与预算裁剪使用。"""
     history_pairs: List[Dict[str, str]] = []
-    for m in all_msgs:
+    for idx_m, m in enumerate(all_msgs):
         ser = _serialize_message(m)
+        if ser.get("isHidden") and idx_m < len(all_msgs) - 1:
+            continue
         branches = ser["branches"]
         active_text = branches[ser["activeBranchIndex"]]
         history_pairs.append({"role": m.role, "content": active_text})
@@ -656,6 +660,8 @@ def _replace_session_messages_from_snapshot(
     memory = node.get("snapshotMemory") or {}
     session.story_state_json = memory.get("storyStateJson") or "{}"
     session.mvu_state_json = memory.get("mvuStateJson") or "{}"
+    if "memoryDbJson" in memory:
+        session.memory_db_json = memory.get("memoryDbJson") or "{}"
     session.memory_note = memory.get("memoryNote") or ""
     session.merged_summary = memory.get("mergedSummary") or ""
     session.merged_digest = memory.get("mergedDigest") or ""
@@ -758,6 +764,41 @@ def fork_chat_worldline(
         "snapshotMemory": _snapshot_memory(session) if fork_seq == len(rows) else {},
     }
     store["worldlines"].append(new_node)
+
+    # 平行世界线分叉时，将父线中截止到分叉楼层的结构化记忆条目无损克隆到新世界线，保证分叉后前情记忆不断层
+    fork_max_seq = max((int(m.seq or 0) for m in target_rows), default=0)
+    parent_mem_rows = list(
+        db.scalars(
+            select(ChatMemoryEntry)
+            .where(
+                ChatMemoryEntry.chat_id == chat_id,
+                ChatMemoryEntry.worldline_id == parent_id,
+            )
+            .order_by(ChatMemoryEntry.entry_index.asc())
+        ).all()
+    )
+    clone_idx = 1
+    for p_mem in parent_mem_rows:
+        if int(p_mem.source_end_seq or 0) <= fork_max_seq:
+            db.add(
+                ChatMemoryEntry(
+                    chat_id=chat_id,
+                    worldline_id=new_id,
+                    entry_index=clone_idx,
+                    source_start_seq=p_mem.source_start_seq,
+                    source_end_seq=p_mem.source_end_seq,
+                    title=p_mem.title,
+                    summary=p_mem.summary,
+                    recall_tags_json=p_mem.recall_tags_json,
+                    entities_json=p_mem.entities_json,
+                    importance=p_mem.importance,
+                    locked=p_mem.locked,
+                    archived_in_macro=p_mem.archived_in_macro,
+                    embedding_json=p_mem.embedding_json,
+                    embedding_model=p_mem.embedding_model,
+                )
+            )
+            clone_idx += 1
 
     rebuilt_msgs: Optional[List[ChatMessageEntity]] = None
     if req.switchImmediately:
@@ -1064,6 +1105,12 @@ def delete_chat_worldline(
     if len(store["worldlines"]) == before_len:
         raise HTTPException(status_code=404, detail="目标世界线不存在")
 
+    db.execute(
+        delete(ChatMemoryEntry).where(
+            ChatMemoryEntry.chat_id == chat_id,
+            ChatMemoryEntry.worldline_id == worldline_id,
+        )
+    )
     session.worldlines_json = json.dumps(store, ensure_ascii=False)
     session.updated_at = datetime.now(timezone.utc)
     db.commit()

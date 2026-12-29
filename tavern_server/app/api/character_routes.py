@@ -25,6 +25,7 @@ from ..models.entities import (
     ArchivedMemoryBlock,
     Character,
     ChatCheckpoint,
+    ChatMemoryEntry,
     ChatMessageEntity,
     ChatRequestReceipt,
     ChatSession,
@@ -866,6 +867,7 @@ def delete_character(
                 )
             )
             db.execute(delete(ChatCheckpoint).where(ChatCheckpoint.chat_id.in_(sess_ids)))
+            db.execute(delete(ChatMemoryEntry).where(ChatMemoryEntry.chat_id.in_(sess_ids)))
             db.execute(delete(ChatRequestReceipt).where(ChatRequestReceipt.chat_id.in_(sess_ids)))
             db.execute(delete(ArchivedMemoryBlock).where(ArchivedMemoryBlock.chat_id.in_(sess_ids)))
             db.execute(delete(ChatSession).where(ChatSession.id.in_(sess_ids)))
@@ -886,6 +888,7 @@ def delete_character(
             delete(ChatMessageEntity).where(ChatMessageEntity.chat_id.in_(sess_ids))
         )
         db.execute(delete(ChatCheckpoint).where(ChatCheckpoint.chat_id.in_(sess_ids)))
+        db.execute(delete(ChatMemoryEntry).where(ChatMemoryEntry.chat_id.in_(sess_ids)))
         db.execute(delete(ChatRequestReceipt).where(ChatRequestReceipt.chat_id.in_(sess_ids)))
         db.execute(delete(ArchivedMemoryBlock).where(ArchivedMemoryBlock.chat_id.in_(sess_ids)))
         db.execute(delete(ChatSession).where(ChatSession.id.in_(sess_ids)))

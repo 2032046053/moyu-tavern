@@ -114,7 +114,7 @@ void main() {
       );
       expect(html, contains('<!DOCTYPE html>'));
       expect(html, contains('class="dlg"'));
-      expect(html, contains('切换 羊皮纸 / 深夜 护眼模式'));
+      expect(html, contains('切换 羊皮纸 / 深夜 模式'));
     });
 
     test('阶段C：标准 SillyTavern V2 PNG 角色卡嵌入 chara 数据块无损往返', () {

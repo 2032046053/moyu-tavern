@@ -201,6 +201,8 @@ def resolve_lorebook_zones(
     max_static_chars: int = DEFAULT_MAX_STATIC_CHARS,
     max_dynamic_chars: int = DEFAULT_MAX_DYNAMIC_CHARS,
     history=None,
+    agent_selected_keys: Optional[Set[str]] = None,
+    agent_managed_keys: Optional[Set[str]] = None,
 ) -> Dict[str, List[Dict[str, Any]]]:
     """酒馆双区世界书解析引擎（Static 静态区 vs Dynamic 动态按需触发区）。
 
@@ -292,11 +294,33 @@ def resolve_lorebook_zones(
             scan_buffer += "\n" + content
 
     # 2. 动态区：基于最近对话 + 静态区内容进行关键词匹配与递归激活
+    # 若启用了 P2 原生 AI 语义世界书（agent_selected_keys is not None），
+    # 处于 agent_managed_keys 内的绿灯条目改由语义决策精准放行，未接管条目仍沿用原生关键词触发。
     activated_dynamic_indices: Set[int] = set()
+    agent_activated_indices: Set[int] = set()
+    managed_set = agent_managed_keys or set()
+
+    def _entry_composite_key(entry: Dict[str, Any]) -> str:
+        bid = str(entry.get("bookId") or "embedded").strip() or "embedded"
+        eid = str(entry.get("id") or entry.get("title") or "").strip()
+        return f"{bid}::{eid}"
+
+    if agent_selected_keys is not None:
+        for orig_idx, entry in dynamic_candidates:
+            ekey = _entry_composite_key(entry)
+            if ekey in agent_selected_keys:
+                activated_dynamic_indices.add(orig_idx)
+                agent_activated_indices.add(orig_idx)
+                if not bool(entry.get("preventRecursion")):
+                    scan_buffer += "\n" + str(entry.get("content") or "")
+
     for depth in range(max_recursion_depth + 1):
         next_contents: List[str] = []
         for orig_idx, entry in dynamic_candidates:
             if orig_idx in activated_dynamic_indices:
+                continue
+            if agent_selected_keys is not None and _entry_composite_key(entry) in managed_set:
+                # 已被 Agent 语义接管但本轮未选中的条目，不再走关键词扫描
                 continue
             min_depth = _recursion_delay_depth(entry)
             if depth < min_depth:
@@ -321,7 +345,10 @@ def resolve_lorebook_zones(
         scan_buffer += "\n" + "\n".join(next_contents)
 
     dynamic_matched = [
-        (orig_idx, entry)
+        (
+            orig_idx,
+            ({**entry, "_agentActivated": True} if orig_idx in agent_activated_indices else entry),
+        )
         for orig_idx, entry in dynamic_candidates
         if orig_idx in activated_dynamic_indices
     ]
@@ -391,7 +418,11 @@ def summarize_lorebook_hits(
             kw = (
                 "常驻加载"
                 if zone == "static"
-                else _first_matched_keyword(e, recent_text, fallback_text=recursion_corpus)
+                else (
+                    "AI语义唤醒"
+                    if e.get("_agentActivated")
+                    else _first_matched_keyword(e, recent_text, fallback_text=recursion_corpus)
+                )
             )
             hits.append(
                 {
