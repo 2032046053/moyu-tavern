@@ -709,6 +709,35 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
     }
   }
 
+  Future<void> _toggleEntryKind(Map<String, dynamic> entry) async {
+    final isDirective =
+        (entry['entryKind'] ?? 'story').toString() == 'writing_directive';
+    final nextKind = isDirective ? 'story' : 'writing_directive';
+    setState(() => _busy = true);
+    try {
+      await _api.patchJson(
+        '/api/chats/${widget.chatId}/memory-vault/entries/${entry['id']}',
+        {
+          'entryKind': nextKind,
+          if (nextKind == 'writing_directive' &&
+              ((entry['importance'] as num?)?.toInt() ?? 3) < 4)
+            'importance': 5,
+        },
+      );
+      _changed = true;
+      _snack(
+        nextKind == 'writing_directive'
+            ? '已归类为「作者写作约定」（将长期注入规则区，不混入剧情）'
+            : '已切换为「剧情纪要」',
+      );
+      await _loadAll();
+    } catch (e) {
+      _snack('切换类型失败：$e', error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _sanitizeLegacyEntries() async {
     setState(() => _busy = true);
     try {
@@ -3060,6 +3089,24 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
                                         child: Icon(Icons.lock_rounded,
                                             size: 15, color: Colors.amber),
                                       ),
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      tooltip: isDirective
+                                          ? '转为普通剧情纪要'
+                                          : '归类为作者写作约定（长期生效）',
+                                      onPressed: _busy
+                                          ? null
+                                          : () => _toggleEntryKind(e),
+                                      icon: Icon(
+                                        isDirective
+                                            ? Icons.auto_stories_outlined
+                                            : Icons.rule_rounded,
+                                        size: 17,
+                                        color: isDirective
+                                            ? tokens.secondaryText
+                                            : directiveFg,
+                                      ),
+                                    ),
                                     IconButton(
                                       visualDensity: VisualDensity.compact,
                                       tooltip: '编辑纪要',

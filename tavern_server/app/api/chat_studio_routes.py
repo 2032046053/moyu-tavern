@@ -779,7 +779,8 @@ def fork_chat_worldline(
     )
     clone_idx = 1
     for p_mem in parent_mem_rows:
-        if int(p_mem.source_end_seq or 0) <= fork_max_seq:
+        p_kind = getattr(p_mem, "entry_kind", "story") or "story"
+        if int(p_mem.source_end_seq or 0) <= fork_max_seq or p_kind == "writing_directive":
             db.add(
                 ChatMemoryEntry(
                     chat_id=chat_id,
@@ -789,6 +790,7 @@ def fork_chat_worldline(
                     source_end_seq=p_mem.source_end_seq,
                     title=p_mem.title,
                     summary=p_mem.summary,
+                    entry_kind=p_kind,
                     recall_tags_json=p_mem.recall_tags_json,
                     entities_json=p_mem.entities_json,
                     importance=p_mem.importance,

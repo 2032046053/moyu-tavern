@@ -720,3 +720,397 @@ def test_07_acu_sql_fill_concurrent_batching_for_large_templates(client: TestCli
         assert len(seen_prompts) == 3
         assert all("玩家手动锚定的身份字典" in p and "小糖" in p and "小此" in p for p in seen_prompts)
 
+
+def test_08_real_world_exemption_pitch_and_rule_confirm_vs_normal_story():
+    """复现客户第三轮直接粘贴的两段真实漏网原文 + 多段正常沉浸式小说正文防误伤验证：
+    1. 原文 A：作者复盘“豁免权设定” + 编号脑暴提案“1. **【异世界/超现实交界...】** - **剧情线**：...” + 尾巴句“利用奶绿姐...当诱饵...”
+       -> 两个未发生脑暴提案必须 100% 剔除（0 残留进 story），纯世界观设定约束自动转归 writing_directive！
+    2. 原文 B：作者编号确认长期铁律“1. **有外人在场绝不露馅**：无论是后面在酒店大堂...还是以后在花店...只要有外人在场，奶绿姐和咱们小糖就绝对不会...”
+       -> 必须自动转归为 writing_directive，绝不混入 story！
+    3. 正向正常内容保护：真实小说中的角色对话、动作描写、角色在剧情里自己立誓或商量计划，必须 100% 保留为 story 零误杀！
+    """
+    prof = parse_identity_profile_text(
+        "玩家：小糖  NPC：奶绿，奶绿姐，小琳，阿鬼  作者：泉此方，小此  作者称呼：Master  忽略：VTB拍卖会，sssss"
+    )
+
+    # 1) 真实漏网原文 A（混着豁免权设定复盘 + 副本脑暴 1 + 诱饵脑暴尾巴）
+    case_a = (
+        "这次咱记住**豁免权设定**了，绝不让王经理或者什么莫名其妙的国内普通人去干“卖人”这种违背设定的事——"
+        "豁免权在，国内秩序稳稳的，真正搞人口买卖、地下拍卖和调教的，全都是那个自带超现实暗黑滤镜的**神秘猎捕组织**（而且专挑V和特殊目标下手）。 "
+        "1. **【异世界/超现实交界：VTB虚拟主播的“跨次元求救”】** - **剧情线**：小糖做软件外包时，或者奶绿姐以前在直播公司当“文静”时，"
+        "认识的某个小有名气的VTB（虚拟主播），突然在深夜发来一条极其诡异的私信/加密视频——她在参加完线下周年庆聚会后，"
+        "真的被**神秘猎捕组织**盯上并关进了城郊那个充满恶臭和SM道具的**地下室监牢**！ "
+        "利用奶绿姐风韵犹存的外貌或者小琳的VTB身份当诱饵，故意在组织常出没的线下聚会或城郊路口露面，把落单的**捕猎员**引出来。"
+    )
+    res_a = sanitize_entry_payload(
+        title="L120-L125 压缩剧情纪要",
+        summary=case_a,
+        recall_tags=["实体:VTB拍卖会"],
+        entities=["VTB拍卖会"],
+        char_name="VTB拍卖会",
+        user_name="sssss",
+        identity_profiles=prof,
+    )
+    # 绝不能再作为 story 留在剧情纪要里！
+    assert res_a["entryKind"] == ENTRY_KIND_WRITING_DIRECTIVE
+    assert res_a["action"] == "reclassify_directive"
+    # 两条脑暴方案必须彻底剥离干净！
+    assert "跨次元求救" not in res_a["summary"]
+    assert "剧情线" not in res_a["summary"]
+    assert "当诱饵" not in res_a["summary"]
+    assert "捕猎员" not in res_a["summary"]
+    assert "地下室监牢" not in res_a["summary"]
+    # 纯世界观铁律（豁免权设定）干净保留进写作约定，无 ** 符号
+    assert "豁免权设定" in res_a["summary"]
+    assert "**" not in res_a["summary"]
+
+    # 2) 真实漏网原文 B（作者编号复述确认的长期写作规则）
+    case_b = (
+        "1. **有外人在场绝不露馅**：无论是后面在酒店大堂把VTB女孩给家属律师，"
+        "还是以后在花店面对街坊邻居，只要有外人在场，奶绿姐和咱们小糖就绝对不会吐露半点家里的情况、"
+        "花店的底细，更不会暴露两人的真实关系！ 、"
+    )
+    res_b = sanitize_entry_payload(
+        title="L130-L135 压缩剧情纪要",
+        summary=case_b,
+        recall_tags=["实体:VTB拍卖会"],
+        entities=["VTB拍卖会"],
+        char_name="VTB拍卖会",
+        user_name="sssss",
+        identity_profiles=prof,
+    )
+    assert res_b["entryKind"] == ENTRY_KIND_WRITING_DIRECTIVE
+    assert res_b["action"] == "reclassify_directive"
+    assert "作者写作约定" in res_b["title"]
+    assert "有外人在场绝不露馅" in res_b["summary"]
+    assert "**" not in res_b["summary"]
+    assert not res_b["summary"].startswith("1.")
+
+    # 同样验证新对话离线提取遇到 case_a / case_b 时绝不产出 story，而是只归类为 writing_directive
+    offline_res = build_offline_heuristic_entries(
+        [
+            {"seq": 201, "role": "user", "content": "好的，记住刚才这两条规矩"},
+            {"seq": 202, "role": "assistant", "content": f"{case_a}\n\n{case_b}"},
+        ],
+        char_name="VTB拍卖会",
+        user_name="sssss",
+        identity_profiles=prof,
+    )
+    assert all(e["entryKind"] == ENTRY_KIND_WRITING_DIRECTIVE for e in offline_res)
+    joined_dir = " ".join(e["summary"] for e in offline_res)
+    assert "跨次元求救" not in joined_dir
+    assert "当诱饵" not in joined_dir
+    assert "有外人在场绝不露馅" in joined_dir
+
+    # 3) 正向正常小说内容保护：真实剧情绝不误杀、绝不误转 writing_directive！
+    normal_cases = [
+        # 日常动作 + 角色对白
+        (
+            "小糖没有再反对，起身去玄关拿了车钥匙和环保袋，跟着奶绿一起乘电梯下到地下车库。"
+            "“怎么了，汤不合胃口？”“没有，汤很鲜。”奶绿抬起头，看了一眼阳台那几盆迎风摇晃的栀子花。"
+        ),
+        # 故事内部角色自己立誓/定规矩（带对话引号、无企划编号与作者口吻）
+        (
+            "小糖握紧奶绿的手，低声保证道：“无论以后发生什么，只要有外人在场，我都绝对不会暴露你的身份。”"
+            "奶绿红着眼眶点了点头，把车钥匙塞进她掌心。"
+        ),
+        # 故事内部角色商量潜入计划（带对话引号、无 ** 企划格式）
+        (
+            "小糖压低声音对奶绿说：“我们可以先去城郊路口盯梢，或者等落单的人出来再动手。”"
+            "奶绿思索片刻，拉开背包拉链检查了里面的加密硬盘。"
+        ),
+    ]
+    for idx_n, story_txt in enumerate(normal_cases):
+        r_ok = sanitize_entry_payload(
+            title=f"正常剧情 #{idx_n + 1}",
+            summary=story_txt,
+            recall_tags=[],
+            entities=[],
+            char_name="VTB拍卖会",
+            user_name="sssss",
+            identity_profiles=prof,
+        )
+        assert r_ok["action"] == "keep", (idx_n, r_ok)
+        assert r_ok["entryKind"] == ENTRY_KIND_STORY, (idx_n, r_ok)
+        assert len(r_ok["summary"]) >= 30, (idx_n, r_ok)
+
+
+def test_09_red_team_adversarial_matrix_across_models_and_normal_fiction():
+    """红队综合压测矩阵：覆盖无加粗自然语言脑暴、术语引号欺骗、作者口头规则确认、物体防误认人物与情绪伪线索拦截。"""
+    prof = parse_identity_profile_text(
+        "玩家：小糖  NPC：奶绿，奶绿姐，小琳，阿鬼，猫猫店主  作者：泉此方，小此  作者称呼：Master  忽略：VTB拍卖会，sssss"
+    )
+
+    # A. 多风格无加粗/无【】/带术语引号的纯场外脑暴 -> 必须全部 drop_ooc，绝不能漏进 story！
+    brainstorm_samples = [
+        # 1) 无加粗、用“方向一：”的自然语言脑暴
+        "方向一：暗网天价悬赏。或者我们可以换个思路，让猫猫店主突然找上门来开出高额报酬，顺便引出后面的暗线。",
+        # 2) 带术语强调引号 “捕猎员” / “特殊物品” 企图骗过对话引号检测的脑暴句
+        "利用奶绿姐风韵犹存的外貌或者小琳的VTB身份当诱饵，故意在组织常出没的线下聚会露面，把落单的“捕猎员”引出来，顺手夺走“特殊物品”。",
+        # 3) 作者反问挑选切入点
+        "你看这三个切入点喜欢哪一个？本轮先不推主线，咱们先把下一章的副本大纲定下来。",
+        # 4) 作者括号吐槽勘误
+        "（小声吐槽：刚才差点又把老彪写重了哈哈，这就改掉！）",
+        # 5) 纯混合：规则指令里夹带脑暴副本，校验绝不能把脑暴也塞进 writing_directive
+    ]
+    for idx_b, txt in enumerate(brainstorm_samples):
+        r = sanitize_entry_payload(
+            title=f"红队脑暴 #{idx_b + 1}",
+            summary=txt,
+            recall_tags=[],
+            entities=[],
+            char_name="VTB拍卖会",
+            user_name="sssss",
+            identity_profiles=prof,
+        )
+        assert r["action"] == "drop_ooc", (idx_b, r)
+        assert r["summary"] == "", (idx_b, r)
+
+    # B. 玩家规定夹带脑暴列表的旧脏条目 -> 只保留纯净规则进入 writing_directive，脑暴列表彻底剥除！
+    mixed_rule_and_pitch = (
+        "直接和小此对话，规定一下：以后不要写无聊日常，保持强动机高冲突。 "
+        "收到啦Master！再给你换几个新副本方向：1. **【意外截胡+高额悬赏】** - **剧情线**：小糖做软件外包时或者奶绿姐认识的某个VTB失踪了！"
+    )
+    r_mix = sanitize_entry_payload(
+        title="L150-L152 压缩剧情纪要",
+        summary=mixed_rule_and_pitch,
+        recall_tags=[],
+        entities=[],
+        char_name="VTB拍卖会",
+        user_name="sssss",
+        identity_profiles=prof,
+    )
+    assert r_mix["entryKind"] == ENTRY_KIND_WRITING_DIRECTIVE
+    assert "不要写无聊日常" in r_mix["summary"]
+    assert "意外截胡" not in r_mix["summary"]
+    assert "剧情线" not in r_mix["summary"]
+
+    # C. 无编号作者口头确认长期写作规则 -> 精准转归 writing_directive
+    oral_rule = "关于你刚才说的人设问题，后续小糖这边我会一直保持冷静果断，绝不降智圣母；奶绿这边在有外人在场时也会严格保持距离，不露破绽。"
+    r_oral = sanitize_entry_payload(
+        title="L160-L162 压缩剧情纪要",
+        summary=oral_rule,
+        recall_tags=[],
+        entities=[],
+        char_name="VTB拍卖会",
+        user_name="sssss",
+        identity_profiles=prof,
+    )
+    assert r_oral["entryKind"] == ENTRY_KIND_WRITING_DIRECTIVE
+    assert r_oral["action"] == "reclassify_directive"
+
+    # D. 玩家简短确认 + AI 详述编号规则 -> 优先采信 AI 详述的完整铁律，而不是只存一句“可以，就这么定了”！
+    turn_confirm = build_offline_heuristic_entries(
+        [
+            {"seq": 301, "role": "user", "content": "直接和小此对话，可以，就这么定了"},
+            {
+                "seq": 302,
+                "role": "assistant",
+                "content": (
+                    "收到啦Master！已确认以下铁律：\n"
+                    "1. **有外人在场绝不露馅**：无论是后面在酒店大堂还是以后在花店，只要有外人在场，奶绿姐和咱们小糖就绝对不会暴露真实关系！"
+                ),
+            },
+        ],
+        char_name="VTB拍卖会",
+        user_name="sssss",
+        identity_profiles=prof,
+    )
+    assert len(turn_confirm) == 1
+    assert turn_confirm[0]["entryKind"] == ENTRY_KIND_WRITING_DIRECTIVE
+    assert "有外人在场绝不露馅" in turn_confirm[0]["summary"]
+
+    # E. 玩家显式喊作者勘误 + AI 前半段勘误、后半段紧接真剧情 -> 绝不能误吞后半段真剧情！
+    turn_fix_then_story = build_offline_heuristic_entries(
+        [
+            {"seq": 303, "role": "user", "content": "直接和小此对话，上轮老彪写重了，换掉后接着写正文"},
+            {
+                "seq": 304,
+                "role": "assistant",
+                "content": (
+                    '1. **立刻换掉"老彪"**: 上轮正文里不小心用了“老彪”这个名字，确实没注意到他认识奶绿！\n'
+                    "“阿鬼，怎么带了个熟女回来？”\n"
+                    "“这是找来帮忙看管新货的，以前在七星娱乐干过，懂规矩。”阿鬼侧身让开三号冷库铁门。"
+                ),
+            },
+        ],
+        char_name="VTB拍卖会",
+        user_name="sssss",
+        identity_profiles=prof,
+    )
+    assert len(turn_fix_then_story) == 1
+    assert turn_fix_then_story[0]["entryKind"] == ENTRY_KIND_STORY
+    assert "老彪" not in turn_fix_then_story[0]["summary"]
+    assert "阿鬼" in turn_fix_then_story[0]["summary"]
+    assert "七星娱乐" in turn_fix_then_story[0]["summary"]
+
+    # F. 正常小说物体/身体部位/情绪描写防误认：绝不抽出 人物:手机 / 人物:电梯 / 人物:胸口 / 线索:失去耐心地叹了口气！
+    rich_story = (
+        "电梯突然停在地下二层，手机在背包里震动起来。房门慢慢推开，小糖失去耐心地叹了口气，"
+        "发现自己胸口闷得慌，随即握紧车钥匙带着奶绿潜入三号冷库调查加密硬盘。"
+    )
+    ents_f, tags_f = extract_structured_story_tags(
+        rich_story,
+        char_name="VTB拍卖会",
+        user_name="sssss",
+        identity_profiles=prof,
+    )
+    assert "小糖" in ents_f and "奶绿" in ents_f
+    for bad_person in ("手机", "电梯", "房门", "胸口", "背包"):
+        assert f"人物:{bad_person}" not in tags_f, tags_f
+    assert all("耐心" not in t and "胸口" not in t and "叹了口气" not in t for t in tags_f), tags_f
+    assert "地点:三号冷库" in tags_f
+    assert "物品:车钥匙" in tags_f
+    assert "物品:加密硬盘" in tags_f
+    assert "线索:潜入三号冷库" in tags_f
+    assert "线索:调查加密硬盘" in tags_f
+
+
+def test_10_source_floor_trace_sanitize_and_weak_llm_guard(client: TestClient):
+    """验证两大终极防线：
+    1. 源楼层溯源清洗：即使旧纪要被断章取义截成看似正常的残句，溯源 L{s}-L{e} 原楼层发现全是脑暴即连根删除；
+       若混合楼层被旧版截歪只剩勘误，溯源自动无损还原真正的剧情并补齐写作约定！
+    2. 弱辅助 LLM 脑抽拦截：整批源楼层无真剧情时，即使弱 LLM 强行吐出 story 条目也被拦截，绝不污染数据库！
+    """
+    headers, user_id = _register_and_headers(client, "trace", nickname="sssss")
+    _, chat_id = _create_char_and_chat(client, headers, name="VTB拍卖会")
+
+    # 写入两段原始楼层：
+    # - L2-L3：100% 纯场外脑暴
+    # - L4-L7：L4-L5 作者勘误 + L6-L7 真实阿鬼剧情
+    _seed_messages(
+        chat_id,
+        [
+            ("user", "直接和小此对话 不错 这三个有动机了 再换几个副本"),
+            (
+                "assistant",
+                "收到啦Master！再给你换几个新副本方向：\n"
+                "1. **【意外截胡+高额悬赏】**\n- **剧情线**：小糖和奶绿决定在周末联手前往城郊废弃仓库救人。\n"
+                "2. **【主动诱饵】**\n- **硬核动机**：反钓鱼捕猎员。",
+            ),
+            ("user", "直接和小此对话，上轮老彪名字撞了，换掉后继续推"),
+            ("assistant", '1. **立刻换掉"老彪"**: 上轮正文里不小心用了“老彪”这个名字！如果Master觉得OK，咱下一轮就直接替换掉。'),
+            ("user", "跟着阿鬼走进三号冷库。"),
+            ("assistant", "“阿鬼，怎么带了个熟女回来？”“这是找来帮忙看管新货的，以前在七星娱乐干过，懂规矩。”"),
+        ],
+    )
+
+    # 伪造两条旧版离线截歪的历史纪要：
+    # 1) L2-L3 截了一句看似正常的残句（没有 Master / 剧情线 字眼）
+    r_bad_clip = client.post(
+        f"/api/chats/{chat_id}/memory-vault/entries",
+        headers=headers,
+        json={
+            "title": "L2-L3 压缩剧情纪要",
+            "summary": "小糖和奶绿决定在周末联手前往城郊废弃仓库救人。",
+            "sourceStartSeq": 2,
+            "sourceEndSeq": 3,
+            "importance": 3,
+        },
+    )
+    assert r_bad_clip.status_code == 200, r_bad_clip.text
+    bad_clip_id = r_bad_clip.json()["entry"]["id"]
+
+    # 2) L4-L7 旧版只截到了勘误句，把 L6-L7 真正的阿鬼剧情截丢了
+    r_skewed = client.post(
+        f"/api/chats/{chat_id}/memory-vault/entries",
+        headers=headers,
+        json={
+            "title": "L4-L7 压缩剧情纪要",
+            "summary": 'VTB拍卖会: 1. **立刻换掉"老彪"**: 上轮正文里不小心用了“老彪”这个名字！',
+            "sourceStartSeq": 4,
+            "sourceEndSeq": 7,
+            "importance": 3,
+        },
+    )
+    assert r_skewed.status_code == 200, r_skewed.text
+    skewed_id = r_skewed.json()["entry"]["id"]
+
+    # 一键深度清洗 -> 溯源原楼层！
+    s_resp = client.post(f"/api/chats/{chat_id}/memory-vault/entries/sanitize", headers=headers)
+    assert s_resp.status_code == 200, s_resp.text
+    s_data = s_resp.json()
+    assert s_data["removedOoc"] >= 1
+    assert s_data["recoveredFromSource"] == 1
+
+    vault = client.get(f"/api/chats/{chat_id}/memory-vault", headers=headers).json()
+    by_id = {e["id"]: e for e in vault["entries"]}
+    # L2-L3 看似正常的脑暴残句已被溯源连根拔起！
+    assert bad_clip_id not in by_id
+    # L4-L7 不仅剔除了老彪勘误，还从 L6-L7 源楼层无损还原出阿鬼与七星娱乐真剧情！
+    assert skewed_id in by_id
+    assert "老彪" not in by_id[skewed_id]["summary"]
+    assert "阿鬼" in by_id[skewed_id]["summary"]
+    assert "七星娱乐" in by_id[skewed_id]["summary"]
+
+    # 弱辅助 LLM 脑抽拦截测试：对纯脑暴楼层 L2-L3，模拟弱模型硬吐出一条 story -> 必须被拦下！
+    fake_snap = SimpleNamespace(
+        id=user_id, custom_llm_base_url="http://mock", custom_llm_api_key="k", custom_llm_model="weak-mini"
+    )
+    weak_llm_hallucination = json.dumps(
+        {
+            "entries": [
+                {
+                    "entryKind": "story",
+                    "title": "城郊救人计划",
+                    "summary": "小糖和奶绿商定周末去废弃仓库救人。",
+                    "recallTags": ["人物:小糖"],
+                    "entities": ["小糖"],
+                    "importance": 3,
+                }
+            ],
+            "tableUpdates": {},
+        },
+        ensure_ascii=False,
+    )
+    with (
+        patch("app.services.memory_service.resolve_aux_llm_target", return_value=(fake_snap, None, "weak")),
+        patch("app.services.memory_service.run_aux_llm_completion", new=AsyncMock(return_value=(weak_llm_hallucination, None))),
+    ):
+        with SessionLocal() as db:
+            user = db.get(User, user_id)
+            session = db.get(ChatSession, chat_id)
+            character = db.get(Character, session.character_id)
+            res_weak = asyncio.run(
+                extract_memory_for_range(db, user, session, character, start_seq=2, end_seq=3, use_llm=True)
+            )
+    assert res_weak["usedLlm"] is True
+    assert res_weak["created"] == 0
+    assert res_weak["skippedOocBatches"] == 1
+
+
+def test_11_worldline_fork_preserves_writing_directive_kind(client: TestClient):
+    """验证平行世界线分叉克隆 ChatMemoryEntry 时完整保留 writing_directive 类型不降级成 story。"""
+    headers, _ = _register_and_headers(client, "wlfork", nickname="sssss")
+    _, chat_id = _create_char_and_chat(client, headers, name="VTB拍卖会")
+    _seed_messages(chat_id, [("user", "开场行动"), ("assistant", "小糖拿上车钥匙走出房门。")])
+
+    # 写入 1 条剧情纪要 + 1 条写作约定
+    r_s = client.post(
+        f"/api/chats/{chat_id}/memory-vault/entries",
+        headers=headers,
+        json={"title": "开场出发", "summary": "小糖拿上车钥匙走出房门。", "entryKind": "story", "sourceStartSeq": 1, "sourceEndSeq": 2},
+    )
+    assert r_s.status_code == 200
+    r_d = client.post(
+        f"/api/chats/{chat_id}/memory-vault/entries",
+        headers=headers,
+        json={"title": "绝不露馅铁律", "summary": "有外人在场绝不暴露两人真实关系。", "entryKind": "writing_directive", "importance": 5, "sourceStartSeq": 99, "sourceEndSeq": 99},
+    )
+    assert r_d.status_code == 200
+
+    # 创建平行世界线并立即切换
+    fork_resp = client.post(
+        f"/api/chats/{chat_id}/worldlines/fork",
+        headers=headers,
+        json={"name": "暗线分支", "forkSeq": 2, "switchImmediately": True},
+    )
+    assert fork_resp.status_code == 200, fork_resp.text
+
+    vault = client.get(f"/api/chats/{chat_id}/memory-vault", headers=headers).json()
+    assert vault["stats"]["storyCount"] == 1
+    assert vault["stats"]["directiveCount"] == 1
+    assert any(e["entryKind"] == ENTRY_KIND_WRITING_DIRECTIVE and "绝不露馅" in e["title"] for e in vault["entries"])
+
+
+

@@ -72,7 +72,7 @@ _NOISE_TAG_RE = re.compile(
 )
 _HTML_TAG_RE = re.compile(r"</?[a-zA-Z][^>]*>")
 _TERM_RE = re.compile(r"[a-z0-9_]{2,}|[\u3400-\u9fff]+", re.IGNORECASE)
-_SENTENCE_SPLIT_RE = re.compile(r"[^。！？!?\n]+[。！？!?]?")
+_SENTENCE_SPLIT_RE = re.compile(r"[^。！？!?\n]+(?:[。！？!?]+[”」』）\)\]]*)?")
 _FACT_HINT_RE = re.compile(
     r"约定|答应|承诺|秘密|身份|线索|钥匙|获得|失去|交给|前往|抵达|离开|发现|揭露|决裂|告白|背叛|任务|目标|伏笔|受伤|死亡|契约"
 )
@@ -253,14 +253,71 @@ _META_NARRATIVE_SENT_RE = re.compile(
     r"(?:收到啦|好的|明白啦|没问题|遵命|OK啦)\s*[!！~～，,\s]*(?:Master|主人|老板|大大|老师)|"
     r"(?:^|\s)(?:PS|P\.S\.|作者的话|作者注|导演注|编剧注|勘误说明|修改说明|吃书说明|场外说明)\s*[:：]|"
     r"(?:^|\s)(?:【\s*OOC|\[OOC|\(\(OOC|（（OOC)|"
-    r"(?:硬核动机|为什么非去不可|核心卖点|预期爽点|新副本方向|备选副本|备选方案|剧情方向如下|暗线推进向|基本身份)\s*[:：])",
+    r"(?:-\s*)?(?:\*\*)?(?:剧情线|主线|支线|硬核动机|核心动机|为什么非去不可|核心卖点|预期爽点|新副本方向|备选副本|备选方案|剧情方向如下|暗线推进向|核心冲突|展开思路|基本身份)(?:\*\*)?\s*[:：])",
     re.IGNORECASE,
 )
+
+# 企划书编号脑暴头（如 "1. **【异世界/超现实交界...】**" 或 "方向一：" / "方案2："）
+_PITCH_NUMBERED_HEADER_RE = re.compile(
+    r"(?:^|\s)(?:[1-9]\s*[\.、\)）]\s*(?:\*\*)?\s*[【\[]|"
+    r"(?:方案|方向|思路|切入点|选项|路线|副本)\s*[一二三四五六七八九十1-9]\s*[:：])"
+)
+
+# 未发生的脑暴/假设性提案特征（与正常已发生单次剧情本质区分，涵盖无加粗自然语言脑暴）
+_HYPOTHETICAL_PITCH_RE = re.compile(
+    r"(?:或者|或).{1,28}(?:认识的某个|某个小有名气|某位重要|当诱饵|作为诱饵|作为切入点|把落单的)|"
+    r"(?:利用|不如|干脆).{2,30}(?:或者|或).{2,30}(?:当诱饵|引出来|设局|反钓鱼|摸过去|捞回来)|"
+    r"故意在.{2,24}(?:露面|出现|钓鱼).{0,18}(?:引出来|钓出来)|"
+    r"(?:或者|不如|也可以|还可以|要不)(?:咱们|我们|咱|我)?(?:可以|直接|干脆)?(?:换个思路|换个方向|换个切入点|试着让|让.{1,10}(?:突然|主动)找上门)|"
+    r"(?:你看|你觉得|请问|Master觉得).{0,18}(?:这(?:几个|三个|两个|个)|哪(?:一个|个)|行不行|怎么样|喜欢吗|合胃口|OK吗)|"
+    r"(?:顺便引出(?:后面|后续)的?(?:暗线|主线|剧情)|(?:本轮|这轮|今天)?(?:先)?不推(?:主线|剧情)|先把.{0,10}大纲定下来|下一章(?:的)?(?:副本|大纲|剧情))|"
+    r"[（(]\s*(?:小声(?:吐槽|bb|嘀咕|提醒)?|作者(?:吐槽|注|备注|碎碎念)?|导演(?:吐槽|注)?|吐槽|备注|PS)\s*[:：]|"
+    r"(?:跨次元求救|超现实暗黑滤镜|备选副本|备选方向|新副本方向|核心卖点|预期爽点)",
+    re.IGNORECASE,
+)
+
+# 作者复述/确认的长期写作规则 & 世界观设定铁律（应独立归类为 writing_directive，绝不混入 story）
+_AUTHOR_RULE_NUMBERED_HEAD_RE = re.compile(
+    r"^\s*(?:[1-9]\s*[\.、\)）]|[-*•])\s*\*\*([^*【\[\n]{2,24})\*\*\s*[:：]"
+)
+_AUTHOR_RULE_CONFIRM_RE = re.compile(
+    r"(?:(?:这次|以后|下次)?咱(?:们)?(?:记住|记住了|牢记|遵守).{0,18}(?:设定|规矩|规则|铁律|底线|原则)|"
+    r"绝不让.{1,26}违背设定|"
+    r"无论是(?:后面|以后|之后|接下来).{2,40}还是(?:后面|以后|之后|接下来).{2,40}(?:只要|绝不|绝对不会|更不会|必须|一律|不会暴露|不会吐露)|"
+    r"(?:关于(?:你)?刚才(?:说的|提的)|按照(?:你|Master)的(?:要求|规定)|遵照(?:你|Master)的(?:要求|规定)|已牢记.{0,10}(?:要求|设定|规矩|原则)).{0,28}(?:人设|文风|设定|规矩|规则|要求|底线|禁忌|原则|日常|保持|绝不)|"
+    r"(?:后续|以后|往后|接下来).{0,20}(?:我会|咱会|我将|我一定|我就)(?:一直|严格|始终|绝)?(?:保持|遵守|避免|不写(?:无聊)?日常|不再写流水账|绝不降智|绝不圣母|不露破绽|绝不露馅))",
+    re.IGNORECASE,
+)
+_RULE_CONSTRAINT_WORD_RE = re.compile(
+    r"(?:无论|以后|后面|只要|绝不|绝对不会|更不会|必须|一律|禁止|不准|底线|铁律|设定|不会暴露|不会吐露|保持|稳稳的|不露破绽|绝不降智|不写.*日常)"
+)
+
+# 说话动词引导的真实对话引号（区别于术语强调引号如 “卖人” / “捕猎员” / “跨次元求救”）
+_SPEECH_LEAD_QUOTE_RE = re.compile(
+    r"(?:说道|问道|答道|笑道|冷笑道|轻笑道|低声道|沉声道|保证道|叮嘱道|提醒道|警告道|开口道|喊道|叹道|说|问|答|道|喊|吼|笑|喃喃|低语|轻声|沉声)\s*[:：，,]?\s*[“「『]"
+)
+_SHORT_TERM_QUOTE_RE = re.compile(r"[“「『]([^”」』，,。！？!?；;：:…\n]{1,8})[”」』]")
+
+
+def _has_dialogue_speech_quote(sentence: str) -> bool:
+    """精准判断句子是否包含「故事内真实人物说话的对白引号」，排除术语强调引号（如“捕猎员”“卖人”“跨次元求救”）。"""
+    s = str(sentence or "").strip()
+    if not s or not any(ch in s for ch in ("“", "「", "『")):
+        return False
+    # 1) 句首直接开引号且后续有完整句长（例如 “阿鬼，怎么带了个熟女回来？）
+    if s[0] in ("“", "「", "『") and len(s) >= 8:
+        return True
+    # 2) 说话动词明确引导的对白
+    if _SPEECH_LEAD_QUOTE_RE.search(s):
+        return True
+    # 3) 剥离所有短术语强调引号（无句内标点且 <=8 字）后，若仍残留长对白引号或含句内标点的引号，则为真实人物对白
+    without_terms = _SHORT_TERM_QUOTE_RE.sub("", s)
+    return any(ch in without_terms for ch in ("“", "「", "『"))
 
 # 含作者称呼/作者名时，辅助判定该句属于创作元叙事而非故事对白的词集合
 _META_CONTEXT_CUES_RE = re.compile(
     r"(?:上轮|上一轮|下一轮|下轮|本轮|正文|副本|剧情|剧本|设定|人设|吃书|勘误|替换|换掉|改掉|删掉|"
-    r"往下推|推进|方案|方向|动机|日常|觉得OK|觉得行|没问题|收到啦|给你换|再换几个|重来|重写|OOC|场外|作者|导演|编剧)",
+    r"往下推|推进|方案|方向|动机|日常|觉得OK|觉得行|没问题|收到啦|给你换|再换几个|重来|重写|OOC|场外|作者|导演|编剧|剧情线|滤镜)",
     re.IGNORECASE,
 )
 
@@ -328,6 +385,16 @@ _ENTITY_STOPWORDS = frozenset({
     "管事的", "懂规矩", "没问题", "不用了", "我知道", "我明白", "怎么了", "熟女", "新货", "名字", "正文", "上轮", "下轮",
 })
 
+# 绝不能被动作主语误识别为「人物:」的常见物体/身体部位/环境/泛称名词
+_NON_PERSON_NOUNS = frozenset({
+    "手机", "电脑", "屏幕", "房门", "铁门", "大门", "窗户", "窗外", "屋内", "房间", "电梯", "汽车", "车辆", "车灯",
+    "胸口", "心跳", "目光", "眼神", "眉头", "手指", "掌心", "嘴角", "脸色", "背影", "声音", "脚步", "气息", "呼吸",
+    "空气", "雨水", "夜风", "微风", "灯光", "阳光", "月光", "阴影", "天空", "夜晚", "午后", "清晨", "深夜",
+    "钥匙", "钱包", "背包", "拉链", "硬盘", "环保袋", "栀子花", "阳台", "玄关", "地下", "冷库", "车库", "花店",
+    "酒店", "大堂", "仓库", "据点", "组织", "论坛", "暗网", "外人", "家里", "底细", "关系", "街坊", "邻居", "破绽",
+    "时间", "空间", "气氛", "环境", "现场", "局势", "计划", "线索", "秘密", "规矩", "设定", "秩序", "危机", "悬赏",
+})
+
 # 严禁单独作为「线索:xxx」的孤立动词/空泛抽象词（必须带具体对象组成动宾/语义短语）
 _BARE_CLUE_STOPWORDS = frozenset({
     "失去", "获得", "发现", "前往", "抵达", "离开", "交给", "答应", "约定", "承诺", "决定", "身份", "秘密", "线索",
@@ -335,6 +402,14 @@ _BARE_CLUE_STOPWORDS = frozenset({
     "带进", "拿了", "拿到", "找到", "带着", "跟着", "知道", "明白", "发生", "推进", "开始", "结束", "改变", "联系",
     "钥匙", "物品", "东西", "地方", "事情", "情况", "关系", "变化", "状态", "结果",
 })
+
+# 伪线索感官/情绪废话过滤（如 “失去耐心地叹了口气”、“发现自己胸口闷”）
+_CLUE_EMOTION_NOISE_RE = re.compile(
+    r"(?:耐心|叹了口气|叹气|胸口|闷得慌|不对劲|眼泪|笑容|微笑|呼吸|心跳|表情|神色|目光|眼神|自己(?:怎么|好像|有点|觉得))"
+)
+_CLUE_BREAK_RE = re.compile(
+    r"(?:然后|并且|而且|但是|不过|于是|随后|所以|因为|的时候|之后|以后|以前|一边|一面|同时|顺便|并|且|地|得).*$"
+)
 
 # 口语对白/情绪短句拦截（严禁冒充实体）
 _DIALOGUE_PHRASE_RE = re.compile(
@@ -373,14 +448,19 @@ _ITEM_ENTITY_RE = re.compile(
     r"((?:[\u4e00-\u9fffA-Za-z0-9]{1,5})?"
     r"(?:车钥匙|银钥匙|钥匙|加密硬盘|硬盘|环保袋|怀表|密信|遗书|合同|档案|地图|信物|悬赏令|寻人启事|U盘|芯片|账本|证据|证件|通行证|手枪|匕首|药剂|粉雾|录音笔|手机|项链|戒指|照片))"
 )
-# 右对齐语义边界：切掉专有名词左侧粘连的介词/动词/量词/助词（如“以前在七星娱乐”->“七星娱乐”，“电梯下到地下车库”->“地下车库”）
+# 右对齐语义边界：切掉专有名词左侧粘连的介词/动词/量词/助词（如“以前在七星娱乐”->“七星娱乐”，“随即握紧车钥匙”->“车钥匙”）
 _NOUN_LEFT_BOUNDARY_RE = re.compile(
     r"^.*?(?:以前在|曾经在|刚才在|下到|来到|回到|走进|带进|潜入|前往|抵达|离开|找到|拿了|拿到|拿出|取出|掏出|递来|递给|发现|看到|位于|沿着|通过|"
+    r"随即|立刻|马上|赶紧|连忙|握紧|攥紧|拿起|拿着|提着|抓着|举起|放下|收起|收进|塞进|装进|打开|拉开|检查|调查|藏着|盯着|看着|戴着|"
     r"在|到|进|从|去|往|于|把|被|让|给|和|与|跟|的|了|着|过|是|有|向|对|一?枚|一?把|一?个|一?张|一?份|一?封|一?只|一?条|那|这)(?=[\u4e00-\u9fffA-Za-z0-9]{2,})"
 )
+_CLUE_VERBS = (
+    r"看管|带进|潜入|前往|抵达|撤离|调查|查到|锁定|盯梢|埋伏|反钓鱼|截胡|接应|"
+    r"拿了|拿到|夺走|交出|藏起|发现|揭露|失去|获得|追踪|监听|威胁|背叛|约定|答应|交易|干过|扫描"
+)
+# 动宾线索遇下一个动作动词时自动断开，防止“潜入三号冷库调查加密硬盘”粘连截断成半个词
 _CLUE_PHRASE_RE = re.compile(
-    r"((?:看管|带进|潜入|前往|抵达|撤离|调查|查到|锁定|盯梢|埋伏|反钓鱼|截胡|接应|拿了|拿到|夺走|交出|藏起|发现|揭露|失去|获得|追踪|监听|威胁|背叛|约定|答应|交易|干过|扫描)"
-    r"[\u4e00-\u9fffA-Za-z0-9]{2,9})"
+    rf"((?:{_CLUE_VERBS})(?:(?!(?:{_CLUE_VERBS}))[\u4e00-\u9fffA-Za-z0-9]){{2,8}})"
 )
 _CLUE_PREFIX_TRIM_RE = re.compile(r"^(?:了|着|过|到|去|来|进|出|起|住|掉)+")
 _CLUE_SUFFIX_TRIM_RE = re.compile(r"(?:的|了|着|呢|吧|吗|啊|哦|呀|嘛|之后|以后|以前|时候|这里|那里)+$")
@@ -476,38 +556,189 @@ def _contains_any_alias(text: str, aliases: Sequence[str]) -> bool:
     return False
 
 
+def _split_into_analysis_sentences(text: str) -> List[str]:
+    """将文本稳健切分为分析句段：在编号策划头、Markdown 字段头前强制断句，防止拼接旧纪要粘连。"""
+    s = str(text or "").strip()
+    if not s:
+        return []
+    # 剥离尾随孤立标点（如多余顿号）
+    s = re.sub(r"\s+(?=(?:[1-9]\s*[\.、\)）]\s*(?:\*\*|【|\[)|-\s*\*\*))", "\n", s)
+    out: List[str] = []
+    for raw in _SENTENCE_SPLIT_RE.findall(s):
+        part = raw.strip().strip("、")
+        if part and re.search(r"[\u4e00-\u9fffA-Za-z0-9]", part):
+            out.append(part)
+    return out
+
+
+def _looks_like_immersive_story_sentence(sentence: str) -> bool:
+    """正向判断：句子是否具备正常小说沉浸叙事特征（用于保护正常内容不被误伤，以及检测脑暴块后的正文回切）。"""
+    s = str(sentence or "").strip()
+    if len(s) < 6:
+        return False
+    # 含 Markdown 企划加粗、编号头或明显元设定词，则非纯小说正文
+    if "**" in s or _PITCH_NUMBERED_HEADER_RE.search(s) or _AUTHOR_RULE_NUMBERED_HEAD_RE.search(s):
+        return False
+    if re.search(r"(?:违背设定|豁免权设定|暗黑滤镜|跨次元|剧情线|硬核动机|为什么非去不可|上轮正文|下一轮|咱记住|咱们小|换个思路|副本大纲|不推主线)", s):
+        return False
+    if _HYPOTHETICAL_PITCH_RE.search(s):
+        return False
+    # 真实人物说话的对白引号（非“捕猎员”等术语引号）或明确人物动作叙述
+    if _has_dialogue_speech_quote(s) or _PERSON_ACTION_RE.search(s):
+        return True
+    return False
+
+
+def classify_sentence_meta_kind(
+    sentence: str,
+    *,
+    identity_profiles: Optional[Dict[str, Any]] = None,
+) -> str:
+    """句子级三态语义分类（正向保护正常小说内容 + 负向精准识别脑暴提案与作者规则确认）：
+    返回值：
+    - "meta_brainstorm"：作者脑暴提案 / 企划大纲 / 勘误说明 / 场外闲聊 → 彻底剥离；
+    - "meta_rule"：作者复述或确认的长期写作规则 / 世界观设定约束 → 独立归入 writing_directive；
+    - "story"：正常小说剧情正文 → 保留入剧情纪要。
+    """
+    s = str(sentence or "").strip()
+    if not s:
+        return "meta_brainstorm"
+    plain = _MD_DECOR_RE.sub(r"\1", s)
+    bold_count = len(_MD_DECOR_RE.findall(s))
+    has_speech_quote = _has_dialogue_speech_quote(s)
+
+    # 1) 优先识别「作者编号确认的长期规则 / 世界观设定铁律 / 玩家在场外下达的长期写作规定」（避免被粗暴删掉或混进剧情！）
+    #    - 例如：1. **有外人在场绝不露馅**：无论是后面在酒店大堂...还是以后在花店...只要有外人在场，奶绿姐和咱们小糖就绝对不会...
+    #    - 例如：这次咱记住**豁免权设定**了，绝不让王经理...违背设定的事...
+    #    - 例如：关于你刚才说的人设问题，后续小糖这边我会一直保持冷静果断，绝不降智圣母
+    #    - 例如：直接和小此对话，规定一下：以后不要写无聊日常，保持强动机高冲突。
+    _players, _npcs, authors, addresses, _forbid = _build_identity_sets(identity_profiles)
+    if _AUTHOR_RULE_NUMBERED_HEAD_RE.match(s) and _RULE_CONSTRAINT_WORD_RE.search(plain):
+        # 排除勘误类编号（如 "1. **立刻换掉老彪**:"）和脑暴类编号（如 "1. **【异世界...】**"）
+        if not _META_NARRATIVE_SENT_RE.search(s) and not _PITCH_NUMBERED_HEADER_RE.search(s):
+            return "meta_rule"
+    if _AUTHOR_RULE_CONFIRM_RE.search(plain) and not _PITCH_NUMBERED_HEADER_RE.search(s) and not _META_NARRATIVE_SENT_RE.search(s):
+        # 保护正常小说里角色自己说的话（真实对话引号且不含 ** / 设定 / 咱记住 / 咱们XX / 人设 / 流水账）
+        if not (has_speech_quote and bold_count == 0 and not re.search(r"设定|人设|文风|流水账|日常|降智|咱", plain)):
+            return "meta_rule"
+    if (
+        (_OOC_EXPLICIT_USER_RE.search(plain) or (authors and _contains_any_alias(plain, authors)))
+        and _WRITING_DIRECTIVE_RULE_RE.search(plain)
+        and not _PITCH_NUMBERED_HEADER_RE.search(s)
+        and not _OOC_ASSISTANT_VOICE_RE.search(plain)
+        and not _META_NARRATIVE_SENT_RE.search(s)
+    ):
+        return "meta_rule"
+
+    # 2) 强企划书/脑暴提案/勘误旁白直接判 meta_brainstorm
+    if _PITCH_NUMBERED_HEADER_RE.search(s):
+        return "meta_brainstorm"
+    if _META_NARRATIVE_SENT_RE.search(s) or _META_NARRATIVE_SENT_RE.search(plain):
+        return "meta_brainstorm"
+    if _OOC_EXPLICIT_USER_RE.search(plain) or _OOC_ASSISTANT_VOICE_RE.search(plain):
+        return "meta_brainstorm"
+    if _HYPOTHETICAL_PITCH_RE.search(plain):
+        # 再次保护：若只是普通角色说话对白且不含 ** 加粗与企划词，不误伤
+        if not (has_speech_quote and bold_count == 0 and not re.search(r"跨次元|滤镜|剧情线|副本|备选|认识的某个|大纲|暗线|主线|吐槽", plain)):
+            return "meta_brainstorm"
+
+    # 3) 身份锚定增强：含作者称呼(Master等)或用户配置的作者名 + 元创作语境
+    effective_addresses = list(dict.fromkeys([*addresses, "Master"]))
+    has_meta_cue = bool(_META_CONTEXT_CUES_RE.search(plain))
+
+    if _contains_any_alias(plain, effective_addresses) and (has_meta_cue or "如果" in plain or "觉得" in plain or "咱" in plain):
+        return "meta_brainstorm"
+    if authors and _contains_any_alias(plain, authors) and (has_meta_cue or "对话" in plain or "说" in plain or "换" in plain or "改" in plain):
+        return "meta_brainstorm"
+
+    # 4) 编号条目式修改/设定解释（如 "1. 立刻换掉..." / "- 暗线推进向: ..."）
+    if re.match(r"^(?:[1-9]\s*[\.、\)）]|[-*•])\s*(?:\*\*)?(?:立刻|马上|暗线|硬核动机|为什么非去不可|基本身份|修改|修正|勘误|替换|设定|注意|剧情线)", s):
+        return "meta_brainstorm"
+
+    # 5) PPT 式高频加粗术语密度检测：单句非真实对白出现 >=2 个 **加粗词** 且带元/策划语气或备选词
+    if bold_count >= 2 and not has_speech_quote:
+        if re.search(r"(?:或者|利用|故意|设定|组织|监牢|捕猎员|副本|路线|方向|诱饵|滤镜|专挑|而且)", plain):
+            return "meta_brainstorm"
+
+    return "story"
+
+
 def is_meta_narrative_sentence(
     sentence: str,
     *,
     identity_profiles: Optional[Dict[str, Any]] = None,
 ) -> bool:
-    """句子级元叙事/作者勘误/导演旁白检测：精准识别夹杂在正文里的场外作者说话。"""
-    s = str(sentence or "").strip()
-    if not s:
-        return True
-    plain = _MD_DECOR_RE.sub(r"\1", s)
-    if _META_NARRATIVE_SENT_RE.search(s) or _META_NARRATIVE_SENT_RE.search(plain):
-        return True
-    if _OOC_EXPLICIT_USER_RE.search(plain) or _OOC_ASSISTANT_VOICE_RE.search(plain):
-        return True
+    """句子级元叙事检测：返回 True 表示该句不属于已发生剧情（为脑暴/勘误或作者规则确认）。"""
+    return classify_sentence_meta_kind(sentence, identity_profiles=identity_profiles) != "story"
 
-    _players, _npcs, authors, addresses, _forbid = _build_identity_sets(identity_profiles)
-    effective_addresses = list(dict.fromkeys([*addresses, "Master"]))
-    has_meta_cue = bool(_META_CONTEXT_CUES_RE.search(plain))
 
-    # 句中提到作者对玩家的场外称呼（如 Master / 主人 / 用户自定义称谓）且带有创作/推进/修改语境
-    if _contains_any_alias(plain, effective_addresses) and (has_meta_cue or "如果" in plain or "觉得" in plain or "咱" in plain):
-        return True
+def _clean_directive_sentence(sentence: str) -> str:
+    """清理作者规则确认句的编号、OOC开场壳子、附带脑暴请求与 Markdown 加粗符号，保留整洁可读的长期写作约定。"""
+    s = _MD_DECOR_RE.sub(r"\1", str(sentence or "").strip())
+    s = re.sub(r"^\s*(?:[1-9]\s*[\.、\)）]|[-*•])\s*", "", s).strip()
+    s = _OOC_SHELL_PREFIX_RE.sub("", s).strip()
+    s = re.sub(r"[，,、\s]*(?:再给我|再换|换几个|给我换|多给几个)[^。！？!?]*$", "", s).strip()
+    return s
 
-    # 句中提到用户配置的作者/导演名（如 小此 / 泉此方）且带有创作/沟通/修改语境
-    if authors and _contains_any_alias(plain, authors) and (has_meta_cue or "对话" in plain or "说" in plain or "换" in plain or "改" in plain):
-        return True
 
-    # 编号条目式修改/设定解释（如 "1. 立刻换掉..." / "- 暗线推进向: ..."）
-    if re.match(r"^(?:[1-9]\s*[\.、\)）]|[-*•])\s*(?:\*\*)?(?:立刻|马上|暗线|硬核动机|为什么非去不可|基本身份|修改|修正|勘误|替换|设定|注意)", s):
-        return True
+def split_text_into_story_and_directives(
+    text: str,
+    *,
+    char_name: str = "",
+    user_name: str = "",
+    identity_profiles: Optional[Dict[str, Any]] = None,
+) -> Tuple[str, List[str], bool]:
+    """块级状态机剥离器：将混合文本精准拆分为「纯净剧情正文」与「作者确认的长期写作约定」，并彻底剔除脑暴提案块。
 
-    return False
+    返回值：(story_text, directive_sentences, had_brainstorm)
+    """
+    cleaned = _strip_card_speaker_prefix(str(text or ""), char_name)
+    uname = str(user_name or "").strip()
+    if uname and is_placeholder_user_name(uname):
+        u_esc = re.escape(uname)
+        cleaned = re.sub(rf"(?:^|(?<=[\s。！？!?」』”]))\s*{u_esc}\s*[:：]\s*", "", cleaned).strip()
+    if not cleaned:
+        return "", [], False
+
+    prof = normalize_identity_profiles(identity_profiles)
+    for ign in prof["ignoredEntities"]:
+        if len(ign) >= 2:
+            i_esc = re.escape(ign)
+            cleaned = re.sub(rf"(?:^|(?<=[\s。！？!?」』”]))\s*{i_esc}\s*[:：]\s*", "", cleaned).strip()
+
+    sentences = _split_into_analysis_sentences(cleaned)
+    story_sents: List[str] = []
+    directive_sents: List[str] = []
+    had_brainstorm = False
+    in_brainstorm_block = False
+
+    for s in sentences:
+        kind = classify_sentence_meta_kind(s, identity_profiles=identity_profiles)
+        if kind == "meta_brainstorm":
+            had_brainstorm = True
+            in_brainstorm_block = True
+            continue
+        if kind == "meta_rule":
+            in_brainstorm_block = False
+            rule_clean = _clean_directive_sentence(s)
+            if rule_clean:
+                directive_sents.append(rule_clean)
+            continue
+
+        # kind == "story"
+        if in_brainstorm_block:
+            # 块级传染防护：处于脑暴提案块内部时，仅当出现明确回切至正常沉浸小说叙事的句子才解除状态；
+            # 否则（例如跟在提案后面的“利用XX或者YY当诱饵，故意...引出来”）视为当前提案尾巴一并剥离！
+            if _looks_like_immersive_story_sentence(s):
+                in_brainstorm_block = False
+                story_sents.append(s)
+            else:
+                had_brainstorm = True
+                continue
+        else:
+            story_sents.append(s)
+
+    return " ".join(story_sents).strip(), directive_sents, had_brainstorm
 
 
 def strip_meta_narrative_from_text(
@@ -517,31 +748,14 @@ def strip_meta_narrative_from_text(
     user_name: str = "",
     identity_profiles: Optional[Dict[str, Any]] = None,
 ) -> str:
-    """从单条消息或旧纪要文本中按句剥离元叙事勘误/作者旁白，完整保留故事内真实剧情句子。"""
-    cleaned = _strip_card_speaker_prefix(str(text or ""), char_name)
-    uname = str(user_name or "").strip()
-    if uname and is_placeholder_user_name(uname):
-        u_esc = re.escape(uname)
-        cleaned = re.sub(rf"(?:^|(?<=[\s。！？!?」』”]))\s*{u_esc}\s*[:：]\s*", "", cleaned).strip()
-    if not cleaned:
-        return ""
-
-    # 同时剥离所有用户声明为 ignoredEntities 的机械发言前缀（例如 "剧本名: ..."）
-    prof = normalize_identity_profiles(identity_profiles)
-    for ign in prof["ignoredEntities"]:
-        if len(ign) >= 2:
-            i_esc = re.escape(ign)
-            cleaned = re.sub(rf"(?:^|(?<=[\s。！？!?」』”]))\s*{i_esc}\s*[:：]\s*", "", cleaned).strip()
-
-    kept_sents: List[str] = []
-    for raw_sent in _SENTENCE_SPLIT_RE.findall(cleaned):
-        s = raw_sent.strip()
-        if not s:
-            continue
-        if is_meta_narrative_sentence(s, identity_profiles=identity_profiles):
-            continue
-        kept_sents.append(s)
-    return " ".join(kept_sents).strip()
+    """从单条消息或旧纪要文本中按块剥离元叙事勘误/脑暴提案/作者规则确认，完整保留故事内真实剧情句子。"""
+    story_text, _directives, _had_bs = split_text_into_story_and_directives(
+        text,
+        char_name=char_name,
+        user_name=user_name,
+        identity_profiles=identity_profiles,
+    )
+    return story_text
 
 
 def _is_valid_entity_term(
@@ -598,6 +812,8 @@ def _is_valid_clue_phrase(
         return False
     if _DIALOGUE_PHRASE_RE.search(s):
         return False
+    if _CLUE_EMOTION_NOISE_RE.search(s):
+        return False
     _p, _n, _a, _addr, forbidden_lower = _build_identity_sets(identity_profiles)
     if s.lower() in forbidden_lower:
         return False
@@ -639,8 +855,11 @@ def extract_structured_story_tags(
             person_scores[alias] += 6 + cnt
 
     # 2) 正文人物称呼（小糖、奶绿姐、阿鬼、猫猫店主）
+    known_story_lower = {x.lower() for x in [*players, *npcs]}
     for m in _PERSON_TITLE_SUFFIX_RE.finditer(body):
         cand = _LEADING_VERB_PREFIX_RE.sub("", m.group(1).strip())
+        if cand in _NON_PERSON_NOUNS and cand.lower() not in known_story_lower:
+            continue
         if _is_valid_entity_term(
             cand,
             char_name=char_name,
@@ -650,11 +869,13 @@ def extract_structured_story_tags(
         ):
             person_scores[cand] += 3
 
-    # 3) 正文动作/伴随主语（奶绿抬起头、小糖没有再反对）
+    # 3) 正文动作/伴随主语（奶绿抬起头、小糖没有再反对；严格排除物体/身体部位/景物名词）
     for m in _PERSON_ACTION_RE.finditer(body):
         cand = _LEADING_VERB_PREFIX_RE.sub("", m.group(1).strip())
         if len(cand) >= 3 and cand[0] in ("但", "可", "而", "却", "正", "又", "也", "都", "才", "就", "只", "连", "那", "这", "她", "他", "我", "你"):
             cand = cand[1:]
+        if cand in _NON_PERSON_NOUNS and cand.lower() not in known_story_lower:
+            continue
         if _is_valid_entity_term(
             cand,
             char_name=char_name,
@@ -702,7 +923,7 @@ def extract_structured_story_tags(
         ):
             loc_scores[cand] += 3
 
-    # 7) 具象关键物品（如 车钥匙、加密硬盘、环保袋）
+    # 7) 具象关键物品（如 车钥匙、加密硬盘、环保袋；复合专有物件权重高于普通双字词）
     for m in _ITEM_ENTITY_RE.finditer(body):
         cand = _clean_noun_span(m.group(1))
         if _is_valid_entity_term(
@@ -712,7 +933,7 @@ def extract_structured_story_tags(
             card_is_non_person=card_non_person,
             identity_profiles=identity_profiles,
         ):
-            item_scores[cand] += 2
+            item_scores[cand] += 3 if len(cand) >= 3 else 2
 
     # 8) 《专有名词/书名》
     for m in _BOOK_OR_PROPER_NOUN_RE.finditer(body):
@@ -729,9 +950,9 @@ def extract_structured_story_tags(
     # 9) 有信息量的动宾线索短语（如 看管新货、带进三号冷库、拿了车钥匙、前往拉普拉斯花店）
     seen_clue: Set[str] = set()
     for m in _CLUE_PHRASE_RE.finditer(body):
-        raw_c = _CLUE_SUFFIX_TRIM_RE.sub("", m.group(1).strip())
-        # 去掉末尾拖泥带水的单字副词
-        raw_c = re.sub(r"(?:以前|以后|这里|那里|一下|一点)$", "", raw_c).strip()
+        raw_c = _CLUE_BREAK_RE.sub("", m.group(1).strip())
+        raw_c = _CLUE_SUFFIX_TRIM_RE.sub("", raw_c.strip())
+        raw_c = re.sub(r"(?:以前|以后|这里|那里|一下|一点|立刻|马上|赶紧|突然)$", "", raw_c).strip()
         if _is_valid_clue_phrase(raw_c, identity_profiles=identity_profiles):
             low = raw_c.lower()
             if low not in seen_clue:
@@ -750,7 +971,7 @@ def extract_structured_story_tags(
             *(f"人物:{x}" for x in persons[:4]),
             *(f"组织:{x}" for x in orgs[:2]),
             *(f"地点:{x}" for x in locs[:2]),
-            *(f"物品:{x}" for x in items[:2]),
+            *(f"物品:{x}" for x in items[:3]),
             *(f"线索:{x}" for x in clue_phrases[:3]),
         ],
         limit=tag_limit,
@@ -849,12 +1070,22 @@ def classify_meta_dialogue_turn(
         return ENTRY_KIND_WRITING_DIRECTIVE
 
     # 情形 3：纯场外作者闲聊 / 剧情脑暴 / 备选方案草案 → 跳过不计入剧情
-    # 注意：若 AI 回复本身既包含前半段元叙事勘误又包含后半段实质剧情正文，按 story 交给句子级剥离器去清洗，避免误杀后半段真剧情！
+    # 关键修补（Bug C）：
+    # 1) 若 AI 回复本身既包含前半段元叙事勘误又包含后半段实质剧情正文（例如玩家喊作者换掉老彪后接着写正文），
+    #    只要非纯脑暴提问且经块级剥离后保留了实质故事正文，归为 story 交给块级剥离器分别产出真剧情与写作规则，不吞剧情！
+    # 2) 若 AI 回复里包含明确的作者规则确认条款（如 1. **有外人在场绝不露馅**：...），即使玩家只发了“直接和小此对话，按这个来”，
+    #    也归为 writing_directive 避免丢失重要约定！
     if is_ooc_context:
-        if a and not user_brainstorm and not _OOC_EXPLICIT_USER_RE.search(u):
-            stripped_a = strip_meta_narrative_from_text(a, char_name=char_name, identity_profiles=identity_profiles)
-            if len(stripped_a) >= 24 and not _BRAINSTORM_LIST_HEADER_RE.search(stripped_a):
+        if a:
+            stripped_a, a_rules, _had_bs = split_text_into_story_and_directives(
+                a,
+                char_name=char_name,
+                identity_profiles=identity_profiles,
+            )
+            if not user_brainstorm and len(stripped_a) >= 24 and not _BRAINSTORM_LIST_HEADER_RE.search(stripped_a):
                 return ENTRY_KIND_STORY
+            if a_rules:
+                return ENTRY_KIND_WRITING_DIRECTIVE
         return "ooc_chat"
 
     # 情形 4：兜底检查单条文本（无 user 配对，例如清洗旧纪要时仅传 summary）
@@ -867,11 +1098,39 @@ def classify_meta_dialogue_turn(
     return ENTRY_KIND_STORY
 
 
-def _extract_clean_directive_text(user_text: str) -> str:
-    """从玩家对作者的场外指令中提纯出核心长期写作规定（去掉 OOC 壳子与脑暴寒暄）。"""
-    txt = str(user_text or "").strip()
-    txt = _OOC_SHELL_PREFIX_RE.sub("", txt).strip()
-    txt = re.sub(r"[\)）]{2}\s*$", "", txt).strip()
+def _extract_clean_directive_text(
+    user_text: str,
+    *,
+    char_name: str = "",
+    identity_profiles: Optional[Dict[str, Any]] = None,
+) -> str:
+    """从玩家对作者的场外指令中提纯出核心长期写作规定（去掉 OOC 壳子、附带脑暴请求与脑暴方案块）。"""
+    raw = str(user_text or "").strip()
+    if not raw:
+        return ""
+    # 先按句切分，剔除附带混在里面的脑暴提案块（如 "收到啦Master！1. 【意外截胡】..."）
+    kept: List[str] = []
+    for sent in _split_into_analysis_sentences(raw):
+        kind = classify_sentence_meta_kind(sent, identity_profiles=identity_profiles)
+        if kind == "meta_brainstorm":
+            # 若该句同时包含玩家明确下达的写作规定（例如“直接和小此对话，规定一下：以后不要写日常，再给我换两个方向”），保留纯净规定前半句
+            if _WRITING_DIRECTIVE_RULE_RE.search(sent) and not _PITCH_NUMBERED_HEADER_RE.search(sent) and not _OOC_ASSISTANT_VOICE_RE.search(sent):
+                s_clean = _OOC_SHELL_PREFIX_RE.sub("", sent).strip()
+                s_clean = re.sub(r"[，,、\s]*(?:再给我|再换|换几个|给我换|多给几个)[^。！？!?]*$", "", s_clean).strip()
+                if s_clean:
+                    kept.append(s_clean)
+            continue
+        if kind == "meta_rule":
+            kept.append(_clean_directive_sentence(sent))
+            continue
+        s_clean = _OOC_SHELL_PREFIX_RE.sub("", sent).strip()
+        s_clean = re.sub(r"[\)）]{2}\s*$", "", s_clean).strip()
+        s_clean = re.sub(r"[，,、\s]*(?:再给我|再换|换几个|给我换|多给几个)[^。！？!?]*$", "", s_clean).strip()
+        if s_clean:
+            kept.append(s_clean)
+
+    txt = " ".join(kept).strip()
+    txt = _MD_DECOR_RE.sub(r"\1", txt)
     txt = re.sub(r"\s+", " ", txt).strip("，,：:;； ")
     return txt[:420]
 
@@ -983,30 +1242,44 @@ def sanitize_entry_payload(
     clean_summary = prefixed_summary
 
     if norm_kind == ENTRY_KIND_STORY:
-        # 先检查是否属于旧版误标为 story 的长期写作约定
+        # 始终先用块级状态机拆分：剥离所有附带脑暴提案块，分离出「纯净剧情」与「作者规则确认」
+        story_part, directive_parts, had_bs = split_text_into_story_and_directives(
+            prefixed_summary,
+            char_name=char_name,
+            user_name=user_name,
+            identity_profiles=identity_profiles,
+        )
         recheck_raw = classify_meta_dialogue_turn(
             "",
             prefixed_summary,
             char_name=char_name,
             identity_profiles=identity_profiles,
         )
-        if recheck_raw == ENTRY_KIND_WRITING_DIRECTIVE:
+        if recheck_raw == ENTRY_KIND_WRITING_DIRECTIVE and not (story_part and len(story_part) >= 24 and not had_bs):
             action = "reclassify_directive"
             final_kind = ENTRY_KIND_WRITING_DIRECTIVE
-            clean_summary = _extract_clean_directive_text(prefixed_summary) or prefixed_summary
-        else:
-            # 句子级剥离混合元叙事（例如前半段是作者勘误“换掉老彪”，后半段是阿鬼真实剧情）
-            stripped = strip_meta_narrative_from_text(
-                prefixed_summary,
-                char_name=char_name,
-                user_name=user_name,
-                identity_profiles=identity_profiles,
-            )
-            if not stripped or (recheck_raw == "ooc_chat" and len(stripped) < 16):
-                action = "drop_ooc"
-                clean_summary = ""
+            if directive_parts:
+                clean_summary = "；".join(dict.fromkeys(directive_parts))[:1000]
             else:
-                clean_summary = stripped
+                clean_summary = (
+                    _extract_clean_directive_text(
+                        prefixed_summary,
+                        char_name=char_name,
+                        identity_profiles=identity_profiles,
+                    )
+                    or prefixed_summary
+                )
+        elif story_part and not (recheck_raw == "ooc_chat" and len(story_part) < 16):
+            clean_summary = story_part
+        elif directive_parts:
+            # 原条目没有真实剧情，但包含作者确认的长期写作规则/世界观设定约束（如豁免权设定、有外人在场绝不露馅）
+            # 自动剔除附带脑暴提案，并将纯净规则转归为 writing_directive！
+            action = "reclassify_directive"
+            final_kind = ENTRY_KIND_WRITING_DIRECTIVE
+            clean_summary = "；".join(dict.fromkeys(directive_parts))[:1000]
+        else:
+            action = "drop_ooc"
+            clean_summary = ""
 
     card_non_person = looks_like_non_person_card_title(char_name, clean_summary)
 
@@ -1083,6 +1356,8 @@ def sanitize_entry_payload(
                 seen_tag.add(ft.lower())
                 clean_tags.append(ft)
     elif final_kind == ENTRY_KIND_WRITING_DIRECTIVE:
+        if action == "reclassify_directive" and clean_title:
+            clean_title = re.sub(r"(?:压缩)?剧情纪要", "作者写作约定", clean_title)
         if not any("写作" in t or "约定" in t or "规则" in t for t in clean_tags):
             clean_tags.insert(0, "约定:写作规则")
         clean_tags = clean_tags[:12]
@@ -2110,10 +2385,10 @@ def build_extraction_prompt(
         "必须严格遵守以下六条铁律：\n"
         "1. 【严禁以卡代人】绝对禁止把角色卡标题（如剧本名/场景名）、无意义账号名或场外作者名当作故事人物名、"
         "机械发言人前缀（绝不要写「卡片名: ...」）或填入人物表/entities/recallTags。\n"
-        "2. 【元叙事勘误与场外脑暴必须彻底剥离】若某几楼或某条消息前半段是玩家/作者跳出角色（OOC、称呼 Master、谈论上轮正文/下轮替换/吃书勘误/换掉某角色名/商量备选副本方向），"
-        "严禁将元叙事说明或已被作废替换的旧名字记入剧情纪要与表格！若同一条消息后半段有真实发生的剧情正文，仅提取后半段真实剧情；若整批均为纯场外讨论，必须输出 `\"entries\": [], \"tableUpdates\": {}`。\n"
-        "3. 【作者写作规定必须独立入库】若玩家在场外对话中向作者/导演明确规定了「以后/后续要怎么写」（文风、节奏、人设铁律、禁区、拍板设定），"
-        "必须单独提取为 `\"entryKind\": \"writing_directive\"`（importance 4~5），绝不混入已发生剧情或未采用脑暴方案。\n"
+        "2. 【元叙事勘误、作者复盘与场外脑暴必须彻底剥离】若某几楼或某条消息包含作者/导演视角旁白（如 OOC、称呼 Master、谈论上轮正文/下轮替换/吃书勘误、复盘“这次咱记住XX设定了”、列举 `1. **【...】** - **剧情线**：` 或“或者A或者B认识的某个…/利用…当诱饵”等尚未实际发生的假设提案），"
+        "严禁将元叙事、未被采用脑暴方案或已被作废替换的旧名字记入剧情纪要与表格！若同一条消息后半段有真实发生的剧情正文，仅提取后半段真实剧情；若整批均为纯场外讨论，必须输出 `\"entries\": [], \"tableUpdates\": {}`。\n"
+        "3. 【作者写作规定与确认的铁律必须独立入库】无论是玩家直接下达的写作规定，还是作者以编号清单复述确认的长期创作铁律/世界观设定约束（例如 `1. **有外人在场绝不露馅**：无论是后面…还是以后…只要…就绝对不会…`、`豁免权设定：绝不让国内普通人干违背设定的事`），"
+        "都必须单独提取为 `\"entryKind\": \"writing_directive\"`（importance 4~5），绝不可混入已发生剧情（`story`）或未采用脑暴方案！\n"
         "4. 【高价值标签规范】recallTags 必须具体有语义（如 `人物:阿鬼`、`组织:七星娱乐`、`地点:三号冷库`、`物品:加密硬盘`、`线索:看管新货`）；"
         "严禁输出孤立空泛动词（如 `线索:失去`、`线索:获得`、`线索:身份`），严禁把带标点或省略号的口语对白放进 entities（如 `我明白了……`、`管事的，人带过来了。`）。\n"
         "5. 【已发生剧情正常提取】故事世界内真正发生的行动、对话、因果、关系变化、物品得失与伏笔，使用 `\"entryKind\": \"story\"`，importance 为 1~5 整数。\n"
@@ -2336,26 +2611,49 @@ def build_offline_heuristic_entries(
                 identity_profiles=prof,
             )
             if kind == ENTRY_KIND_WRITING_DIRECTIVE:
-                rule_txt = _extract_clean_directive_text(cur["content"])
-                if rule_txt:
-                    directive_turns.append((cur["seq"], nxt["seq"], rule_txt))
-            elif kind == ENTRY_KIND_STORY:
-                clean_u = strip_meta_narrative_from_text(
+                u_rule_txt = _extract_clean_directive_text(
                     cur["content"],
                     char_name=char_name,
-                    user_name=user_name,
                     identity_profiles=prof,
                 )
-                clean_a = strip_meta_narrative_from_text(
+                _sa, a_rules, _ = split_text_into_story_and_directives(
                     nxt["content"],
                     char_name=char_name,
                     user_name=user_name,
                     identity_profiles=prof,
                 )
-                if clean_u:
+                # 若 AI 明确复述了详细规则条款而玩家发言偏简短笼统（如“就按刚才说的记下来”），优先采信详细条款！
+                if a_rules and (not u_rule_txt or len(u_rule_txt) <= 18 or not _META_WRITING_TARGET_RE.search(u_rule_txt)):
+                    for r_txt in a_rules:
+                        directive_turns.append((cur["seq"], nxt["seq"], r_txt))
+                else:
+                    if u_rule_txt:
+                        directive_turns.append((cur["seq"], nxt["seq"], u_rule_txt))
+                    for r_txt in a_rules:
+                        if r_txt not in (u_rule_txt or ""):
+                            directive_turns.append((cur["seq"], nxt["seq"], r_txt))
+            elif kind == ENTRY_KIND_STORY:
+                clean_u, u_rules, _ = split_text_into_story_and_directives(
+                    cur["content"],
+                    char_name=char_name,
+                    user_name=user_name,
+                    identity_profiles=prof,
+                )
+                clean_a, a_rules, _ = split_text_into_story_and_directives(
+                    nxt["content"],
+                    char_name=char_name,
+                    user_name=user_name,
+                    identity_profiles=prof,
+                )
+                for r_txt in (*u_rules, *a_rules):
+                    directive_turns.append((cur["seq"], nxt["seq"], r_txt))
+                if clean_u and clean_a:
                     story_msgs.append((cur["seq"], "user", clean_u))
-                if clean_a:
                     story_msgs.append((nxt["seq"], "assistant", clean_a))
+                elif clean_a:
+                    story_msgs.append((nxt["seq"], "assistant", clean_a))
+                elif clean_u and not a_rules:
+                    story_msgs.append((cur["seq"], "user", clean_u))
             # ooc_chat 直接跳过
             i += 2
             continue
@@ -2376,16 +2674,22 @@ def build_offline_heuristic_entries(
                 identity_profiles=prof,
             )
         if kind == ENTRY_KIND_WRITING_DIRECTIVE:
-            rule_txt = _extract_clean_directive_text(cur["content"])
+            rule_txt = _extract_clean_directive_text(
+                cur["content"],
+                char_name=char_name,
+                identity_profiles=prof,
+            )
             if rule_txt:
                 directive_turns.append((cur["seq"], cur["seq"], rule_txt))
         elif kind == ENTRY_KIND_STORY:
-            clean_body = strip_meta_narrative_from_text(
+            clean_body, c_rules, _ = split_text_into_story_and_directives(
                 cur["content"],
                 char_name=char_name,
                 user_name=user_name,
                 identity_profiles=prof,
             )
+            for r_txt in c_rules:
+                directive_turns.append((cur["seq"], cur["seq"], r_txt))
             if clean_body:
                 story_msgs.append((cur["seq"], cur["role"], clean_body))
         i += 1

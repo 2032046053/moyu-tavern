@@ -1142,6 +1142,13 @@ async def extract_memory_for_range(
                     llm_succeeded = True
                     batch_skipped_reason = str(obj.get("skippedReason") or "").strip()[:160]
                     raw_ents = obj.get("entries")
+                    batch_has_real_story = bool(
+                        filter_story_dialogue_for_tables(
+                            batch,
+                            char_name=character.name,
+                            identity_profiles=identity_profiles,
+                        )
+                    )
                     if isinstance(raw_ents, list):
                         for item in raw_ents[:6]:
                             if not isinstance(item, dict) or not str(item.get("summary") or "").strip():
@@ -1159,6 +1166,9 @@ async def extract_memory_for_range(
                             )
                             if cleaned["action"] == "drop_ooc":
                                 continue
+                            # 源楼层零真实剧情兜底防线：防止弱辅助模型强行将整批纯场外脑暴编成 story
+                            if cleaned["entryKind"] == ENTRY_KIND_STORY and not batch_has_real_story:
+                                continue
                             parsed_entries.append(
                                 {
                                     "entryKind": cleaned["entryKind"],
@@ -1173,12 +1183,7 @@ async def extract_memory_for_range(
                             )
                     if isinstance(obj.get("tableUpdates"), dict):
                         # 仅当本批包含实际发生剧情时才允许更新剧情多维表，防止纯场外讨论污染表格
-                        story_batch = filter_story_dialogue_for_tables(
-                            batch,
-                            char_name=character.name,
-                            identity_profiles=identity_profiles,
-                        )
-                        if story_batch or any(
+                        if batch_has_real_story or any(
                             normalize_entry_kind(x.get("entryKind")) == ENTRY_KIND_STORY for x in parsed_entries
                         ):
                             table_patch = obj["tableUpdates"]
@@ -1983,11 +1988,13 @@ def sanitize_legacy_memory_entries(
     session: ChatSession,
     character: Character,
 ) -> Dict[str, Any]:
-    """一键清洗当前世界线历史脏纪要：
-    1. 剥离旧版机械拼接的「卡片名:」前缀与乱码用户名/台词长句垃圾实体标签，并补齐正文真实人物；
-    2. 剔除被旧版误写入剧情的纯场外作者脑暴草案；
-    3. 将包含明确长期写作规定的未锁定旧条目自动重分类为 writing_directive（写作约定）；
-    4. 严格跳过 locked=True 的人工锁定条目，绝不篡改用户手工保存内容。
+    """一键深度清洗当前世界线历史脏纪要（支持原始聊天楼层溯源重析 + 块级元叙事剥离）：
+    1. 若旧纪要带有 source_start_seq..source_end_seq，直接溯源核对原始聊天楼层：
+       - 原楼层 100% 为纯场外作者脑暴 -> 即使旧纪要截成了看不出 OOC 的残句也 100% 精准剔除；
+       - 原楼层 0 剧情、全为写作约定 -> 自动提纯并重分类为 writing_directive；
+       - 原楼层为混合轮（脑暴/勘误 + 真剧情）而旧纪要截歪了 -> 自动用源楼层还原真实剧情，并补齐遗漏的写作约定；
+    2. 剥离旧版机械拼接的「卡片名:」前缀、垃圾实体标签（省略号台词/孤立动词线索），结合身份修正字典重抽高质量标签；
+    3. 严格跳过 locked=True 的人工锁定条目，绝不篡改用户手工保存内容。
     """
     aux = normalize_memory_aux_config(getattr(user, "memory_aux_config_json", "{}"))
     config = normalize_memory_db_config(
@@ -1998,32 +2005,162 @@ def sanitize_legacy_memory_entries(
     rows = load_session_memory_entries(db, session.id, wl_id)
     identity_profiles = normalize_identity_profiles(config.get("identityProfiles"))
 
+    # 一次性载入会话原始楼层索引，供溯源核验（彻底消灭断章取义的脑暴残句漏网）
+    all_done_msgs = list(
+        db.scalars(
+            select(ChatMessageEntity)
+            .where(ChatMessageEntity.chat_id == session.id, ChatMessageEntity.status == "done")
+            .order_by(ChatMessageEntity.seq.asc())
+        ).all()
+    )
+    msg_by_seq: Dict[int, Dict[str, Any]] = {}
+    for m in all_done_msgs:
+        txt = _extract_msg_text(m)
+        if txt and txt != "（已中断生成）":
+            msg_by_seq[int(m.seq or 0)] = {"seq": int(m.seq or 0), "role": m.role, "content": txt}
+
+    existing_directive_sigs = {
+        "".join(str(r.summary or "").split()).lower()
+        for r in rows
+        if normalize_entry_kind(getattr(r, "entry_kind", ENTRY_KIND_STORY)) == ENTRY_KIND_WRITING_DIRECTIVE
+    }
+    next_index = max((int(r.entry_index or 0) for r in rows), default=0) + 1
+    include_tags = config.get("extractTagsInclude") or ()
+    exclude_tags = config.get("extractTagsExclude") or ()
+
     cleaned_count = 0
     removed_ooc_count = 0
     reclassified_count = 0
+    recovered_from_source_count = 0
     skipped_locked_count = 0
 
     for r in rows:
         if r.locked:
             skipped_locked_count += 1
             continue
+        cur_kind = normalize_entry_kind(getattr(r, "entry_kind", ENTRY_KIND_STORY))
         orig_tags = json.loads(r.recall_tags_json or "[]") if (r.recall_tags_json or "").strip() else []
         orig_ents = json.loads(r.entities_json or "[]") if (r.entities_json or "").strip() else []
+
+        # ── Step 1：若有源楼层记录，先溯源核对源楼层的真实语义分类 ──
+        s_seq = int(r.source_start_seq or 0)
+        e_seq = int(r.source_end_seq or 0)
+        src_stories: List[Dict[str, Any]] = []
+        src_directives: List[Dict[str, Any]] = []
+        has_source_slice = False
+        if cur_kind == ENTRY_KIND_STORY and s_seq > 0 and e_seq >= s_seq:
+            src_slice = [msg_by_seq[q] for q in range(s_seq, e_seq + 1) if q in msg_by_seq]
+            if src_slice:
+                has_source_slice = True
+                src_items = build_offline_heuristic_entries(
+                    src_slice,
+                    char_name=character.name,
+                    user_name=user.nickname or "",
+                    include_tags=include_tags,
+                    exclude_tags=exclude_tags,
+                    identity_profiles=identity_profiles,
+                )
+                src_stories = [x for x in src_items if normalize_entry_kind(x.get("entryKind")) == ENTRY_KIND_STORY]
+                src_directives = [
+                    x for x in src_items if normalize_entry_kind(x.get("entryKind")) == ENTRY_KIND_WRITING_DIRECTIVE
+                ]
+                # 情况 1A：源楼层 100% 纯场外作者脑暴（0 剧情、0 约定）-> 直接连根删除
+                if not src_stories and not src_directives:
+                    db.delete(r)
+                    removed_ooc_count += 1
+                    continue
+                # 情况 1B：源楼层 0 剧情，全为作者写作约定 -> 提纯重分类为 writing_directive
+                if not src_stories and src_directives:
+                    d0 = src_directives[0]
+                    d_sum = str(d0.get("summary") or "").strip()[:1200]
+                    d_sig = "".join(d_sum.split()).lower()
+                    if d_sig in existing_directive_sigs:
+                        db.delete(r)
+                        removed_ooc_count += 1
+                        continue
+                    existing_directive_sigs.add(d_sig)
+                    r.entry_kind = ENTRY_KIND_WRITING_DIRECTIVE
+                    r.title = str(d0.get("title") or f"L{s_seq}-L{e_seq} 作者写作约定")[:160]
+                    r.summary = d_sum
+                    r.recall_tags_json = json.dumps(d0.get("recallTags") or ["约定:写作规则"], ensure_ascii=False)
+                    r.entities_json = json.dumps(d0.get("entities") or [], ensure_ascii=False)
+                    r.importance = max(4, int(r.importance or 5))
+                    r.embedding_json = ""
+                    r.updated_at = _now()
+                    reclassified_count += 1
+                    cleaned_count += 1
+                    continue
+                # 情况 1C：源楼层同时包含真实剧情和被旧版漏掉的写作约定 -> 补建独立写作约定（去重）
+                for d_item in src_directives:
+                    d_sum = str(d_item.get("summary") or "").strip()[:1200]
+                    d_sig = "".join(d_sum.split()).lower()
+                    if d_sum and d_sig not in existing_directive_sigs:
+                        existing_directive_sigs.add(d_sig)
+                        db.add(
+                            ChatMemoryEntry(
+                                chat_id=session.id,
+                                worldline_id=wl_id,
+                                entry_index=next_index,
+                                source_start_seq=int(d_item.get("sourceStartSeq") or s_seq),
+                                source_end_seq=int(d_item.get("sourceEndSeq") or e_seq),
+                                title=str(d_item.get("title") or f"L{s_seq}-L{e_seq} 作者写作约定")[:160],
+                                summary=d_sum,
+                                entry_kind=ENTRY_KIND_WRITING_DIRECTIVE,
+                                recall_tags_json=json.dumps(d_item.get("recallTags") or ["约定:写作规则"], ensure_ascii=False),
+                                entities_json=json.dumps(d_item.get("entities") or [], ensure_ascii=False),
+                                importance=5,
+                                locked=False,
+                                archived_in_macro=False,
+                            )
+                        )
+                        next_index += 1
+                        reclassified_count += 1
+
+        # ── Step 2：对当前条目的文本/标签执行块级剥离与实体重抽 ──
         res = sanitize_entry_payload(
             title=r.title or "",
             summary=r.summary or "",
             recall_tags=orig_tags if isinstance(orig_tags, list) else [],
             entities=orig_ents if isinstance(orig_ents, list) else [],
-            entry_kind=getattr(r, "entry_kind", ENTRY_KIND_STORY),
+            entry_kind=cur_kind,
             char_name=character.name,
             user_name=user.nickname or "",
             identity_profiles=identity_profiles,
         )
+
+        # 若旧版离线截歪了（导致当前条目剥离后为空，但源楼层其实有真实剧情），自动从源楼层无损恢复！
+        is_legacy_offline_entry = (
+            "压缩剧情纪要" in (r.title or "")
+            or (bool(character.name) and f"{character.name}:" in (r.summary or ""))
+            or (bool(character.name) and f"{character.name}：" in (r.summary or ""))
+        )
+        if has_source_slice and src_stories and (
+            res["action"] == "drop_ooc"
+            or (is_legacy_offline_entry and res["action"] == "keep" and len(res["summary"]) < 24)
+        ):
+            st0 = src_stories[0]
+            r.title = str(st0.get("title") or r.title or f"L{s_seq}-L{e_seq} 剧情纪要")[:160]
+            r.summary = str(st0.get("summary") or "")[:1200]
+            r.entry_kind = ENTRY_KIND_STORY
+            r.recall_tags_json = json.dumps(st0.get("recallTags") or [], ensure_ascii=False)
+            r.entities_json = json.dumps(st0.get("entities") or [], ensure_ascii=False)
+            r.embedding_json = ""
+            r.updated_at = _now()
+            cleaned_count += 1
+            recovered_from_source_count += 1
+            continue
+
         if res["action"] == "drop_ooc":
             db.delete(r)
             removed_ooc_count += 1
             continue
         if res["action"] == "reclassify_directive":
+            d_sig = "".join(str(res["summary"] or "").split()).lower()
+            if d_sig in existing_directive_sigs:
+                db.delete(r)
+                removed_ooc_count += 1
+                continue
+            existing_directive_sigs.add(d_sig)
             r.entry_kind = ENTRY_KIND_WRITING_DIRECTIVE
             r.importance = max(4, int(r.importance or 4))
             reclassified_count += 1
@@ -2039,28 +2176,31 @@ def sanitize_legacy_memory_entries(
 
     total_touched = cleaned_count + removed_ooc_count + reclassified_count
     if total_touched > 0:
+        rec_note = f"，溯源还原真剧情 {recovered_from_source_count} 条" if recovered_from_source_count else ""
         append_memory_runtime_log(
             config,
             level="info",
             stage="sanitize",
             message=(
-                f"历史纪要清洗完成：净化前缀/实体 {cleaned_count} 条，"
-                f"移除误入场外脑暴 {removed_ooc_count} 条，转归写作约定 {reclassified_count} 条"
+                f"历史纪要深度清洗完成：净化前缀/实体 {cleaned_count} 条，"
+                f"移除误入场外脑暴 {removed_ooc_count} 条，转归写作约定 {reclassified_count} 条{rec_note}"
             ),
         )
         session.memory_db_json = json.dumps(config, ensure_ascii=False)
         session.memory_version += 1
         db.commit()
 
+    rec_msg = f"，溯源还原真剧情 {recovered_from_source_count} 条" if recovered_from_source_count else ""
     return {
         "scanned": len(rows),
         "cleanedEntries": cleaned_count,
         "removedOoc": removed_ooc_count,
         "reclassifiedDirectives": reclassified_count,
+        "recoveredFromSource": recovered_from_source_count,
         "skippedLocked": skipped_locked_count,
         "message": (
-            f"已扫描 {len(rows)} 条纪要：净化卡片前缀/标签 {cleaned_count} 条，"
-            f"剔除场外脑暴 {removed_ooc_count} 条，归类写作约定 {reclassified_count} 条"
+            f"已深度扫描 {len(rows)} 条纪要：净化前缀/标签 {cleaned_count} 条，"
+            f"剔除场外脑暴 {removed_ooc_count} 条，归类写作约定 {reclassified_count} 条{rec_msg}"
             if total_touched > 0
             else f"已扫描 {len(rows)} 条纪要，未发现需要清洗的卡片名前缀或场外讨论脏数据"
         ),
