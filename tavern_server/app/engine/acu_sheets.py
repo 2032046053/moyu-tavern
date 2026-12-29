@@ -1030,8 +1030,17 @@ def build_acu_sql_fill_prompt(
     writable_uids: Set[str],
     init_only: bool = False,
     retry_errors: Optional[Sequence[str]] = None,
+    identity_profiles: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, str]]:
-    """构造奶·数据库 SQL 模式填表提示词（含每张可写表的 DDL、填写规则、当前数据快照与增删改指令）。"""
+    """构造奶·数据库 SQL 模式填表提示词（支持多表紧凑化压缩、身份锚定注入与写者分离约束）。"""
+    from .memory_vault import format_identity_profiles_for_prompt
+
+    compact = len(writable_uids) > 4
+    note_limit = 950 if compact else 2000
+    init_limit = 550 if compact else 1100
+    rule_limit = 420 if compact else 800
+    preview_limit = 12 if compact else 22
+
     table_sections: List[str] = []
     for uid, sheet in iter_sheets(sheets):
         if uid not in writable_uids:
@@ -1043,30 +1052,31 @@ def build_acu_sql_fill_prompt(
             continue
         sd = sheet.get("sourceData") or {}
         schema = parse_ddl_schema(str(sd.get("ddl") or ""), headers, fallback_key=uid)
+        compact_ddl = re.sub(r"\n{2,}", "\n", schema["ddl"].strip())
 
         sql_to_cn = schema["sqlToCn"]
         col_map_str = " | ".join(f"{sc}={sql_to_cn.get(sc, sc)}" for sc in schema["sqlCols"])
         sec_lines = [
             f"### 表：{sheet.get('name', uid)} (SQL 表名: `{schema['sqlTable']}`)",
             "```sql",
-            schema["ddl"],
+            compact_ddl,
             "```",
             f"列映射：{col_map_str}",
         ]
         note = str(sd.get("note") or "").strip()
         if note:
-            sec_lines.append(f"【表规则】\n{note[:2400]}")
+            sec_lines.append(f"【表规则】\n{note[:note_limit]}")
         if not data_rows:
             init_node = str(sd.get("initNode") or "").strip()
             if init_node:
-                sec_lines.append(f"【首次初始化指令】\n{init_node[:1200]}")
+                sec_lines.append(f"【首次初始化指令】\n{init_node[:init_limit]}")
             sec_lines.append("【当前数据】（空表）")
         else:
             for label, key in (("更新规则", "updateNode"), ("新增规则", "insertNode"), ("删除规则", "deleteNode")):
                 val = str(sd.get(key) or "").strip()
                 if val:
-                    sec_lines.append(f"【{label}】{val[:900]}")
-            preview_rows = data_rows[-25:]
+                    sec_lines.append(f"【{label}】{val[:rule_limit]}")
+            preview_rows = data_rows[-preview_limit:]
             row_strs = []
             for r in preview_rows:
                 pairs = [f"{headers[i]}={r[i]}" for i in range(min(len(headers), len(r)))]
@@ -1075,28 +1085,31 @@ def build_acu_sql_fill_prompt(
         table_sections.append("\n".join(sec_lines))
 
     story_lines: List[str] = []
+    msg_limit = 1800 if compact else 2600
     for m in recent_messages:
         role = m.get("role", "")
         speaker = "玩家输入" if role == "user" else ("AI输出" if role == "assistant" else "系统")
         txt = str(m.get("content") or "").strip()
         if txt:
-            story_lines.append(f"[楼层#{m.get('seq', 0)} · {speaker}]：\n{txt[:2600]}")
+            story_lines.append(f"[楼层#{m.get('seq', 0)} · {speaker}]：\n{txt[:msg_limit]}")
 
     card_hint = (
         f"当前角色卡标题为「{character_name}」（注意：卡片标题常为剧本/场景/世界观名，不一定是具体人物姓名）。"
         if character_name
         else "请从正文中识别真实出场人物姓名。"
     )
+    identity_block = format_identity_profiles_for_prompt(identity_profiles, char_name=character_name)
+    identity_section = f"\n{identity_block}\n" if identity_block else "\n"
     sys_prompt = (
         "你是墨屿酒馆内置的 SQLite 结构化剧情数据库维护员（奶·数据库 SQL 模式）。\n"
-        f"{card_hint}\n"
+        f"{card_hint}{identity_section}"
         "严格根据提供的 DDL、表规则与最新剧情对话，仅输出合法的 SQLite `INSERT` / `UPDATE` / `DELETE` 语句来更新需要变动的表格。\n"
         "硬性约束：\n"
         "1. 所有语句必须严格遵守各表 DDL 中的 `NOT NULL`、`CHECK(...)`、`GLOB` 格式与长度上限；\n"
         "2. 仅操作下方列出的可写表，禁止凭空编造表名或列名，禁止输出 `CREATE`/`DROP`/`ALTER`/`PRAGMA`；\n"
         "3. 字符串内部若有英文单引号请写为 `''`；无变动的表不需要输出 SQL；\n"
-        "4. 【严禁以卡代人】严禁将角色卡标题（如剧本/场景名）当作具体人物写入人物/主角/NPC/关系/事件表，除非正文中该词确为人物本名；必须填写正文真实人物名；\n"
-        "5. 【严禁将场外作者讨论写入剧情表】若对话是玩家跳出角色与作者/导演/预设人格（如 OOC、小此、泉此方、Master）讨论剧情、脑暴备选副本或商定写作规则，并未在故事世界实际发生，严禁将其写入任何剧情/事件/人物状态表（若近期楼层均无实际发生剧情，请勿输出任何 SQL）；\n"
+        "4. 【严禁以卡代人】严禁将角色卡标题（如剧本/场景名）、乱码账号名或场外作者名当作具体人物写入人物/主角/NPC/关系/事件表，必须填写正文真实人物名；\n"
+        "5. 【严禁将场外作者讨论与元叙事勘误写入剧情表】若对话或其前半段是玩家/作者跳出角色（OOC、Master、勘误换掉旧名、脑暴备选副本、商定写作规则），并未在故事世界实际发生，严禁将其或被作废的旧名写入任何剧情/事件/人物状态表（若近期楼层均无实际发生剧情，请勿输出任何 SQL）；\n"
         "6. 将全部 SQL 语句放在一个 ```sql ... ``` 代码块中输出，不要夹杂多余解释。"
     )
 

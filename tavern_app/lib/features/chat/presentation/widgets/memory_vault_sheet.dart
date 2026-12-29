@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -354,7 +355,7 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
       final res = await _api.postJson(
         '/api/chats/${widget.chatId}/memory-vault/backfill',
         {'targetMode': targetMode, 'forceRebuild': force},
-        timeout: const Duration(seconds: 150),
+        timeout: const Duration(seconds: 180),
       );
       _changed = true;
       _snack((res['message'] ?? '补齐完成').toString());
@@ -372,7 +373,7 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
       final res = await _api.postJson(
         '/api/chats/${widget.chatId}/memory-vault/extract',
         {'useLlm': true, 'respectSkipLatest': false},
-        timeout: const Duration(seconds: 150),
+        timeout: const Duration(seconds: 180),
       );
       _changed = true;
       final created = (res['created'] as num?)?.toInt() ?? 0;
@@ -404,7 +405,7 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
           'useLlm': true,
           'enableCompactMode': true,
         },
-        timeout: const Duration(seconds: 150),
+        timeout: const Duration(seconds: 180),
       );
       _changed = true;
       _snack((res['message'] ?? '上下文压缩完成').toString());
@@ -491,6 +492,7 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
       final res = await _api.postJson(
         '/api/chats/${widget.chatId}/memory-vault/checkpoint/import',
         {'checkpoint': decoded, 'replaceExisting': true},
+        timeout: const Duration(seconds: 90),
       );
       _changed = true;
       _snack('已无损导入 ${res['importedEntries'] ?? 0} 条剧情纪要与表格配置');
@@ -713,6 +715,7 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
       final res = await _api.postJson(
         '/api/chats/${widget.chatId}/memory-vault/entries/sanitize',
         const <String, dynamic>{},
+        timeout: const Duration(seconds: 90),
       );
       _changed = true;
       _snack((res['message'] ?? '历史纪要清洗完成').toString());
@@ -721,6 +724,262 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
       _snack('清洗旧纪要失败：$e', error: true);
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Map<String, List<String>> get _identityProfilesMap {
+    final raw = _vaultConfig['identityProfiles'];
+    final map = raw is Map ? Map<String, dynamic>.from(raw) : const <String, dynamic>{};
+    List<String> norm(String k) {
+      final v = map[k];
+      if (v is List) {
+        return v
+            .map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList();
+      }
+      return <String>[];
+    }
+
+    return {
+      'playerAliases': norm('playerAliases'),
+      'npcAliases': norm('npcAliases'),
+      'authorAliases': norm('authorAliases'),
+      'authorAddressUserAs': norm('authorAddressUserAs'),
+      'ignoredEntities': norm('ignoredEntities'),
+    };
+  }
+
+  int get _identityProfileTotalCount {
+    final m = _identityProfilesMap;
+    return m.values.fold<int>(0, (sum, list) => sum + list.length);
+  }
+
+  List<String> _splitAliasInput(String raw) {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final p in raw.split(RegExp(r'[,，、;；\n|｜/]+'))) {
+      final s = p
+          .trim()
+          .replaceAll(RegExp(r'^[「」『』《》【】"“”()（）]+|[「」『』《》【】"“”()（）]+$'), '');
+      if (s.isNotEmpty && seen.add(s.toLowerCase())) {
+        out.add(s);
+      }
+    }
+    return out;
+  }
+
+  Map<String, List<String>> _parseQuickIdentityText(String text) {
+    final res = <String, List<String>>{
+      'playerAliases': <String>[],
+      'npcAliases': <String>[],
+      'authorAliases': <String>[],
+      'authorAddressUserAs': <String>[],
+      'ignoredEntities': <String>[],
+    };
+    final tokenRe = RegExp(
+      r'(玩家角色|玩家|主角|自己|player|NPC|人物|配角|角色|作者称呼(?:我)?|称呼我|对我的称呼|称呼|author_address|作者|导演|编剧|预设|author|忽略(?:词|实体)?|排除|屏蔽|非人物|ignore)\s*[:：]\s*',
+      caseSensitive: false,
+    );
+    final matches = tokenRe.allMatches(text).toList();
+    for (var i = 0; i < matches.length; i++) {
+      final m = matches[i];
+      final label = (m.group(1) ?? '').trim().toLowerCase();
+      final end = i + 1 < matches.length ? matches[i + 1].start : text.length;
+      final chunk = text.substring(m.end, end).trim();
+      final vals = _splitAliasInput(chunk);
+      if (vals.isEmpty) continue;
+      String key;
+      if (label.contains('作者称呼') ||
+          label.contains('称呼我') ||
+          label.contains('对我的称呼') ||
+          label.contains('author_address') ||
+          label == '称呼') {
+        key = 'authorAddressUserAs';
+      } else if (label.contains('作者') ||
+          label.contains('导演') ||
+          label.contains('编剧') ||
+          label.contains('预设') ||
+          label.contains('author')) {
+        key = 'authorAliases';
+      } else if (label.contains('忽略') ||
+          label.contains('排除') ||
+          label.contains('屏蔽') ||
+          label.contains('非人物') ||
+          label.contains('ignore')) {
+        key = 'ignoredEntities';
+      } else if (label.contains('玩家') ||
+          label.contains('主角') ||
+          label.contains('自己') ||
+          label.contains('player')) {
+        key = 'playerAliases';
+      } else {
+        key = 'npcAliases';
+      }
+      final merged = <String>{...res[key]!, ...vals};
+      res[key] = merged.toList();
+    }
+    return res;
+  }
+
+  Future<void> _openIdentityProfilesDialog() async {
+    final cur = _identityProfilesMap;
+    final quickCtrl = TextEditingController();
+    final playerCtrl = TextEditingController(text: cur['playerAliases']!.join('，'));
+    final npcCtrl = TextEditingController(text: cur['npcAliases']!.join('，'));
+    final authorCtrl = TextEditingController(text: cur['authorAliases']!.join('，'));
+    final addressCtrl =
+        TextEditingController(text: cur['authorAddressUserAs']!.join('，'));
+    final ignoreCtrl =
+        TextEditingController(text: cur['ignoredEntities']!.join('，'));
+
+    // 返回值：'save' | 'save_and_sanitize' | null
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: const Text('语义分析身份修正（手动锚定）'),
+          content: SizedBox(
+            width: 520,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '提前告诉记忆引擎谁是玩家角色、谁是 NPC、谁是场外作者/导演，语义分析、实体识别、元叙事剥离与 SQL 填表都会优先严格按此处锚定执行。',
+                    style: Theme.of(ctx).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: quickCtrl,
+                    minLines: 2,
+                    maxLines: 3,
+                    decoration: InputDecoration(
+                      labelText: '快捷自然文本一键解析（可选）',
+                      hintText:
+                          '例如：玩家：小糖，糖糖  NPC：奶绿，阿鬼，猫猫店主  作者：泉此方，小此  作者称呼：Master  忽略：${widget.characterName}',
+                      border: const OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton.icon(
+                      onPressed: () {
+                        final parsed = _parseQuickIdentityText(quickCtrl.text);
+                        void mergeCtrl(TextEditingController c, List<String> vals) {
+                          if (vals.isEmpty) return;
+                          final combined = <String>{
+                            ..._splitAliasInput(c.text),
+                            ...vals,
+                          };
+                          c.text = combined.join('，');
+                        }
+
+                        mergeCtrl(playerCtrl, parsed['playerAliases']!);
+                        mergeCtrl(npcCtrl, parsed['npcAliases']!);
+                        mergeCtrl(authorCtrl, parsed['authorAliases']!);
+                        mergeCtrl(addressCtrl, parsed['authorAddressUserAs']!);
+                        mergeCtrl(ignoreCtrl, parsed['ignoredEntities']!);
+                        setDlg(() {});
+                      },
+                      icon: const Icon(Icons.auto_fix_high_rounded, size: 16),
+                      label: const Text('解析填入下方栏位'),
+                    ),
+                  ),
+                  const Divider(height: 14),
+                  TextField(
+                    controller: playerCtrl,
+                    decoration: const InputDecoration(
+                      labelText: '玩家扮演的角色名 / 别称（逗号分隔）',
+                      hintText: '例如：小糖，糖糖',
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: npcCtrl,
+                    decoration: const InputDecoration(
+                      labelText: '故事内重要 NPC（逗号分隔）',
+                      hintText: '例如：奶绿，奶绿姐，小琳，阿鬼，猫猫店主',
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: authorCtrl,
+                    decoration: const InputDecoration(
+                      labelText: '场外作者 / 导演 / 预设名（逗号分隔）',
+                      hintText: '例如：泉此方，小此（与其聊天脑暴不计入剧情）',
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: addressCtrl,
+                    decoration: const InputDecoration(
+                      labelText: '作者在场外称呼我的称谓（逗号分隔）',
+                      hintText: '例如：Master，主人（用于自动剥离混合元叙事句）',
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: ignoreCtrl,
+                    decoration: InputDecoration(
+                      labelText: '严禁识别为人物/实体的剧本卡名或噪音词',
+                      hintText: '例如：${widget.characterName}，sssss',
+                      isDense: true,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, null),
+              child: const Text('取消'),
+            ),
+            OutlinedButton(
+              onPressed: () => Navigator.pop(ctx, 'save'),
+              child: const Text('仅保存'),
+            ),
+            FilledButton.icon(
+              onPressed: () => Navigator.pop(ctx, 'save_and_sanitize'),
+              icon: const Icon(Icons.cleaning_services_outlined, size: 16),
+              label: const Text('保存并清洗旧纪要'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    final quickRaw = quickCtrl.text.trim();
+    final payload = <String, dynamic>{
+      'playerAliases': _splitAliasInput(playerCtrl.text),
+      'npcAliases': _splitAliasInput(npcCtrl.text),
+      'authorAliases': _splitAliasInput(authorCtrl.text),
+      'authorAddressUserAs': _splitAliasInput(addressCtrl.text),
+      'ignoredEntities': _splitAliasInput(ignoreCtrl.text),
+      if (quickRaw.isNotEmpty) 'quickText': quickRaw,
+    };
+    quickCtrl.dispose();
+    playerCtrl.dispose();
+    npcCtrl.dispose();
+    authorCtrl.dispose();
+    addressCtrl.dispose();
+    ignoreCtrl.dispose();
+
+    if (action == null) return;
+    await _saveVaultConfig(
+      {'identityProfiles': payload},
+      toast: action == 'save' ? '语义分析身份锚定已保存，后续提取与填表自动生效' : null,
+    );
+    if (action == 'save_and_sanitize' && mounted) {
+      await _sanitizeLegacyEntries();
     }
   }
 
@@ -773,7 +1032,7 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
             'entryKeys': _selectedSkillKeys.toList(),
           'forceOverwrite': force,
         },
-        timeout: const Duration(seconds: 150),
+        timeout: const Duration(seconds: 180),
       );
       _changed = true;
       final stats = (res['stats'] as Map?) ?? const {};
@@ -1051,6 +1310,7 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
           'keepExistingRows': false,
           'autoSwitchSqlite': true,
         },
+        timeout: const Duration(seconds: 90),
       );
       _changed = true;
       await _loadAll();
@@ -1119,6 +1379,7 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
                 'savePreset': true,
                 'autoSwitchSqlite': true,
               },
+              timeout: const Duration(seconds: 90),
             );
             _changed = true;
             await _loadAll();
@@ -1175,6 +1436,7 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
           'keepExistingRows': false,
           'autoSwitchSqlite': true,
         },
+        timeout: const Duration(seconds: 90),
       );
       _changed = true;
       await _loadAll();
@@ -1213,6 +1475,7 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
             'targetUids': targetUids,
           'ignoreFrequency': true,
         },
+        timeout: const Duration(seconds: 180),
       );
       _changed = true;
       await _loadAll();
@@ -1227,6 +1490,11 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
               : (res['message'] ?? '本轮没有需要更新的表格').toString(),
         );
       }
+    } on TimeoutException {
+      _snack(
+        'SQL 填表超时（超过 180 秒）：多表模板建议在「API」页绑定响应更快的 Flash/Lite 辅助模型，或先对单张表单独填表',
+        error: true,
+      );
     } catch (e) {
       _snack('SQL 填表失败：$e', error: true);
     } finally {
@@ -1740,6 +2008,8 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
           ),
         ),
         const SizedBox(height: 14),
+        _buildIdentityProfileSummaryCard(tokens),
+        const SizedBox(height: 14),
         Row(
           children: [
             Expanded(
@@ -1861,6 +2131,116 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
           ),
         ],
       ],
+    );
+  }
+
+  Widget _buildIdentityProfileSummaryCard(TavernThemeTokens tokens) {
+    final prof = _identityProfilesMap;
+    final groups = <(String, List<String>, Color)>[
+      ('玩家角色', prof['playerAliases']!, widget.accentColor),
+      ('故事NPC', prof['npcAliases']!, Colors.teal.shade400),
+      (
+        '场外作者',
+        prof['authorAliases']!,
+        tokens.isDark ? Colors.amber.shade300 : Colors.amber.shade800,
+      ),
+      (
+        '作者称呼',
+        prof['authorAddressUserAs']!,
+        tokens.isDark ? Colors.orange.shade300 : Colors.deepOrange.shade700,
+      ),
+      (
+        '忽略词',
+        prof['ignoredEntities']!,
+        tokens.isDark ? Colors.red.shade300 : Colors.red.shade700,
+      ),
+    ];
+    final hasAny = groups.any((g) => g.$2.isNotEmpty);
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: tokens.surfaceGlass,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: tokens.glassBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            alignment: WrapAlignment.spaceBetween,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.badge_outlined,
+                      size: 17, color: widget.accentColor),
+                  const SizedBox(width: 6),
+                  Text(
+                    '语义分析身份修正（手动锚定）',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: tokens.primaryText,
+                    ),
+                  ),
+                ],
+              ),
+              FilledButton.tonalIcon(
+                onPressed: _busy ? null : _openIdentityProfilesDialog,
+                icon: const Icon(Icons.edit_note_rounded, size: 16),
+                label: Text(hasAny ? '编辑身份字典' : '设置身份字典'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '手动规定 玩家角色 / 故事NPC / 场外作者与称呼 / 非人物剧本名，同时赋能本地语义分析、混合元叙事剥离、LLM 提取与 SQL 填表。',
+            style: TextStyle(fontSize: 12, color: tokens.secondaryText),
+          ),
+          if (hasAny) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final g in groups)
+                  for (final name in g.$2)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: g.$3.withOpacityCompat(0.14),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: g.$3.withOpacityCompat(0.35)),
+                      ),
+                      child: Text(
+                        '${g.$1}:$name',
+                        style: TextStyle(
+                          fontSize: 11.2,
+                          fontWeight: FontWeight.w600,
+                          color: g.$3,
+                        ),
+                      ),
+                    ),
+              ],
+            ),
+          ] else ...[
+            const SizedBox(height: 8),
+            Text(
+              '尚未手动锚定（支持快捷文本：玩家：小糖  NPC：奶绿，阿鬼  作者：泉此方，小此  作者称呼：Master）。',
+              style: TextStyle(
+                fontSize: 11.5,
+                color: tokens.secondaryText,
+                fontStyle: FontStyle.italic,
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 
@@ -2459,9 +2839,22 @@ class _MemoryVaultStudioState extends State<_MemoryVaultStudio> {
                   icon: const Icon(Icons.add_rounded, size: 16),
                   label: const Text('新增纪要'),
                 ),
+              if (_dataSubTab == 1)
+                Tooltip(
+                  message: '手动规定玩家角色、NPC、场外作者/导演名与忽略词，显著提升语义分析、元叙事剥离与实体线索准确度',
+                  child: OutlinedButton.icon(
+                    onPressed: _busy ? null : _openIdentityProfilesDialog,
+                    icon: const Icon(Icons.badge_outlined, size: 15),
+                    label: Text(
+                      _identityProfileTotalCount > 0
+                          ? '身份修正 ($_identityProfileTotalCount)'
+                          : '身份修正',
+                    ),
+                  ),
+                ),
               if (_dataSubTab == 1 && _entries.isNotEmpty)
                 Tooltip(
-                  message: '清理旧版误拼的卡片名前缀、垃圾实体标签及误入剧情的场外作者脑暴草案（已锁定条目不受影响）',
+                  message: '按身份修正字典清理卡片名前缀、剥离混合元叙事勘误、重抽高质量实体/动宾线索（已锁定条目不受影响）',
                   child: OutlinedButton.icon(
                     onPressed: _busy ? null : _sanitizeLegacyEntries,
                     icon: const Icon(Icons.cleaning_services_outlined, size: 15),

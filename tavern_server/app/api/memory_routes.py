@@ -344,6 +344,7 @@ class MemoryVaultConfigUpdateRequest(BaseModel):
     macroSummary: Optional[str] = None
     extractTagsInclude: Optional[List[str]] = None
     extractTagsExclude: Optional[List[str]] = None
+    identityProfiles: Optional[Dict[str, Any]] = None
 
 
 class AcuTemplateImportRequest(BaseModel):

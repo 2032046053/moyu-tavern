@@ -25,6 +25,9 @@ from app.engine.memory_vault import (
     build_offline_heuristic_entries,
     classify_meta_dialogue_turn,
     extract_clean_entities_from_story,
+    extract_structured_story_tags,
+    parse_identity_profile_text,
+    sanitize_entry_payload,
 )
 from app.main import create_app
 from app.models.entities import Character, ChatMemoryEntry, ChatMessageEntity, ChatSession, User
@@ -164,7 +167,7 @@ def test_01_story_characters_not_confused_with_card_title_or_quote_garbage():
     assert "[楼层#86 · AI输出]" in acu_prompts[1]["content"]
     assert "[楼层#86 VTB拍卖会]" not in acu_prompts[1]["content"]
     assert "严禁以卡代人" in acu_prompts[0]["content"]
-    assert "严禁将场外作者讨论写入剧情表" in acu_prompts[0]["content"]
+    assert "严禁将场外作者讨论与元叙事勘误写入剧情表" in acu_prompts[0]["content"]
 
 
 def test_02_ooc_author_brainstorm_vs_writing_directive_vs_in_story_speech():
@@ -486,7 +489,9 @@ def test_04_sanitize_legacy_entries_and_checkpoint_roundtrip(client: TestClient)
     assert "奶绿" in cleaned_story["entities"]
     assert "VTB拍卖会" not in cleaned_story["entities"]
     assert "sssss" not in cleaned_story["entities"]
-    assert "线索:钥匙" in cleaned_story["recallTags"]
+    assert "物品:车钥匙" in cleaned_story["recallTags"]
+    assert "地点:地下车库" in cleaned_story["recallTags"]
+    assert "线索:钥匙" not in cleaned_story["recallTags"]
     assert "实体:怎么了，汤不合胃口？" not in cleaned_story["recallTags"]
 
     migrated_rule = by_id[legacy_rule_id]
@@ -509,3 +514,209 @@ def test_04_sanitize_legacy_entries_and_checkpoint_roundtrip(client: TestClient)
     vault_after = client.get(f"/api/chats/{chat_id}/memory-vault", headers=headers).json()
     assert vault_after["stats"]["directiveCount"] == 1
     assert vault_after["stats"]["storyCount"] == 2
+
+
+def test_05_mixed_meta_narrative_sentence_stripping_and_semantic_clues():
+    """复现客户第二轮截图 2 与截图 3：
+    1. 同一条纪要/回复中前半段为作者元叙事勘误（立刻换掉老彪 / 如果Master觉得OK，咱下一轮就…），后半段为真剧情（阿鬼 / 七星娱乐 / 看管新货）；
+    2. 必须按句剥离元叙事与已被作废的“老彪”，完整保留后半段真剧情；
+    3. 彻底清除 `实体:我明白了……`、`实体:管事的，人带过来了。` 与孤立动词 `线索:失去`，重抽高质量 人物/组织/地点/物品/动宾线索。
+    """
+    prof = parse_identity_profile_text(
+        "玩家：小糖，糖糖  NPC：奶绿，阿鬼，猫猫店主  作者：泉此方，小此  作者称呼：Master  忽略：VTB拍卖会，sssss"
+    )
+    assert prof["playerAliases"] == ["小糖", "糖糖"]
+    assert "阿鬼" in prof["npcAliases"]
+    assert "泉此方" in prof["authorAliases"]
+    assert "Master" in prof["authorAddressUserAs"]
+    assert "VTB拍卖会" in prof["ignoredEntities"]
+
+    # 截图 2 真实文本（#69 L360-L365）
+    mixed_summary = (
+        'VTB拍卖会: 1. **立刻换掉"老彪"**: 上轮正文里不小心用了“老彪”这个名字，确实没注意到他是已经存在且认识奶绿的人！ '
+        'VTB拍卖会: 如果Master觉得OK，咱下一轮就直接把上轮那个“老彪”替换掉，从**奶绿刚被陌生接应人带进三号冷库铁门、小糖在百米外荒草地里熄火盯梢**这里正式把副本往下推！ '
+        'VTB拍卖会: “阿鬼，怎么带了个熟女回来？ '
+        'VTB拍卖会: “这是找来帮忙看管新货的，以前在七星娱乐干过，懂规矩。'
+    )
+    cleaned = sanitize_entry_payload(
+        title="L360-L365 压缩剧情纪要",
+        summary=mixed_summary,
+        recall_tags=["实体:VTB拍卖会", "实体:sssss", "实体:老彪", "实体:管事的，人带过来了。", "实体:我明白了……", "线索:失去"],
+        entities=["VTB拍卖会", "sssss", "老彪", "管事的，人带过来了。", "我明白了……"],
+        char_name="VTB拍卖会",
+        user_name="sssss",
+        identity_profiles=prof,
+    )
+    assert cleaned["action"] == "keep"
+    assert "立刻换掉" not in cleaned["summary"]
+    assert "老彪" not in cleaned["summary"]
+    assert "Master" not in cleaned["summary"]
+    assert "阿鬼" in cleaned["summary"]
+    assert "七星娱乐" in cleaned["summary"]
+
+    # 垃圾标签与被作废人物全部清光，高质量结构化标签自动补齐
+    assert "老彪" not in cleaned["entities"]
+    assert "VTB拍卖会" not in cleaned["entities"]
+    assert "sssss" not in cleaned["entities"]
+    assert "阿鬼" in cleaned["entities"]
+    assert "七星娱乐" in cleaned["entities"]
+
+    tags = cleaned["recallTags"]
+    assert "人物:阿鬼" in tags
+    assert "组织:七星娱乐" in tags
+    assert any(t.startswith("线索:看管新货") for t in tags), tags
+    assert all("我明白了" not in t for t in tags)
+    assert all("管事的" not in t for t in tags)
+    assert "线索:失去" not in tags
+
+    # 截图 3：确认高语义线索短语正常提取，但孤立动词绝不单独输出
+    ents3, tags3 = extract_structured_story_tags(
+        "小糖在三号冷库外潜伏时失去了与拉普拉斯花店的联系，奶绿在屋内发现加密硬盘被转移。",
+        char_name="VTB拍卖会",
+        user_name="sssss",
+        identity_profiles=prof,
+    )
+    assert "小糖" in ents3 and "奶绿" in ents3
+    assert "地点:三号冷库" in tags3
+    assert "地点:拉普拉斯花店" in tags3
+    assert "物品:加密硬盘" in tags3
+    assert "线索:失去" not in tags3
+    assert "线索:发现" not in tags3
+    assert any(t.startswith("线索:") and len(t) >= 6 for t in tags3), tags3
+
+
+def test_06_identity_profiles_api_and_custom_author_detection(client: TestClient):
+    """验证玩家通过 API 保存手动身份字典（支持快捷自然文本）后，自定义冷门作者/称呼与单字角色名立即可用。"""
+    headers, _ = _register_and_headers(client, "idprof", nickname="sssss")
+    _, chat_id = _create_char_and_chat(client, headers, name="夜雾剧本集")
+
+    # 保存自定义身份字典（冷门作者名“白猫老师”、冷门称呼“老板”、单字主角“K”）
+    put_resp = client.put(
+        f"/api/chats/{chat_id}/memory-vault/config",
+        headers=headers,
+        json={
+            "identityProfiles": {
+                "quickText": "玩家：K，凯哥  NPC：红隼，阿鬼  作者：白猫老师  作者称呼：老板  忽略：夜雾剧本集，sssss"
+            }
+        },
+    )
+    assert put_resp.status_code == 200, put_resp.text
+    prof = put_resp.json()["config"]["identityProfiles"]
+    assert prof["playerAliases"] == ["K", "凯哥"]
+    assert "红隼" in prof["npcAliases"]
+    assert prof["authorAliases"] == ["白猫老师"]
+    assert prof["authorAddressUserAs"] == ["老板"]
+    assert "夜雾剧本集" in prof["ignoredEntities"]
+
+    # 离线提取：混合“冷门作者勘误 + K 与红隼的真实剧情”
+    entries = build_offline_heuristic_entries(
+        [
+            {"seq": 10, "role": "user", "content": "白猫老师，上轮那个名字写错了，换掉后继续推"},
+            {
+                "seq": 11,
+                "role": "assistant",
+                "content": (
+                    "收到啦老板！上轮正文里不小心写重了名字，咱下一轮直接把那个名字替换掉。\n"
+                    "K推开三号冷库铁门，红隼立刻递来一枚加密硬盘，低声提醒他小心七星娱乐的埋伏。"
+                ),
+            },
+        ],
+        char_name="夜雾剧本集",
+        user_name="sssss",
+        identity_profiles=prof,
+    )
+    # 整轮为玩家喊冷门作者“白猫老师”沟通，但 AI 后半段包含真实剧情正文 -> 剥离元叙事句后仍保留真剧情！
+    assert len(entries) == 1
+    e = entries[0]
+    assert e["entryKind"] == ENTRY_KIND_STORY
+    assert "收到啦老板" not in e["summary"]
+    assert "白猫老师" not in e["summary"]
+    assert "K" in e["entities"]
+    assert "红隼" in e["entities"]
+    assert "白猫老师" not in e["entities"]
+    assert "夜雾剧本集" not in e["entities"]
+
+
+def test_07_acu_sql_fill_concurrent_batching_for_large_templates(client: TestClient):
+    """复现客户截图 1：面对 14 张可写大模板（如 Aphrodite 24 表），自动拆成 3 批并发执行防止超时并正确合并结果。"""
+    headers, user_id = _register_and_headers(client, "sqlbatch", nickname="sssss")
+    _, chat_id = _create_char_and_chat(client, headers, name="VTB拍卖会")
+
+    # 构造 14 张带 DDL 的可写表
+    acu_sheets = {"mate": {"type": "chatSheets", "version": 2}}
+    for idx in range(1, 15):
+        uid = f"sheet_t{idx:02d}"
+        acu_sheets[uid] = {
+            "uid": uid,
+            "name": f"档案表{idx:02d}",
+            "sourceData": {
+                "note": f"记录模块{idx:02d}状态" * 80,
+                "ddl": f"CREATE TABLE tbl_{idx:02d} (row_id INTEGER PRIMARY KEY, val TEXT NOT NULL);",
+            },
+            "content": [["row_id", "内容"]],
+            "updateConfig": {"updateFrequency": -1},
+            "exportConfig": {"injectIntoWorldbook": True},
+        }
+
+    with SessionLocal() as db:
+        session = db.get(ChatSession, chat_id)
+        cfg = json.loads(session.memory_db_json or "{}")
+        cfg["storageEngine"] = "sqlite"
+        cfg["acuSheets"] = acu_sheets
+        cfg["identityProfiles"] = {
+            "playerAliases": ["小糖"],
+            "npcAliases": ["奶绿", "阿鬼"],
+            "authorAliases": ["小此"],
+            "authorAddressUserAs": ["Master"],
+            "ignoredEntities": ["VTB拍卖会"],
+        }
+        session.memory_db_json = json.dumps(cfg, ensure_ascii=False)
+        db.commit()
+
+        user = db.get(User, user_id)
+        character = db.get(Character, session.character_id)
+        fake_snap = SimpleNamespace(
+            id=user_id, custom_llm_base_url="http://mock", custom_llm_api_key="k", custom_llm_model="m"
+        )
+
+        seen_prompts: list[str] = []
+
+        async def _fake_sql_llm(*, messages, **kwargs):
+            sys_txt = messages[0]["content"]
+            usr_txt = messages[1]["content"]
+            seen_prompts.append(sys_txt)
+            # 为当前批次出现的每张表生成一条合法 INSERT
+            import re as _re
+            sqls = []
+            for tname in _re.findall(r"SQL 表名: `(tbl_\d+)`", usr_txt):
+                sqls.append(f"INSERT INTO {tname} (row_id, val) VALUES (1, '小糖已入库_{tname}');")
+            return "```sql\n" + "\n".join(sqls) + "\n```", None
+
+        with (
+            patch("app.services.memory_service.resolve_aux_llm_target", return_value=(fake_snap, None, "mock")),
+            patch("app.services.memory_service.run_aux_llm_completion", side_effect=_fake_sql_llm),
+        ):
+            res = asyncio.run(
+                fill_acu_sheets_sql_async(
+                    db,
+                    user,
+                    session,
+                    character,
+                    recent_messages=[
+                        {"seq": 1, "role": "user", "content": "小糖和奶绿抵达三号冷库。"},
+                        {"seq": 2, "role": "assistant", "content": "阿鬼在三号冷库门口接应了两人。"},
+                    ],
+                    init_only=False,
+                    use_llm=True,
+                )
+            )
+
+        assert res["ok"] is True, res
+        assert res["batches"] == 3  # 14 张表按每批 6 张自动拆分为 6 + 6 + 2 = 3 批并发
+        assert res["executed"] == 14
+        assert res["failed"] == 0
+        assert len(res["changedTables"]) == 14
+        # 验证身份锚定字典已注入每一批 SQL 填表系统提示词
+        assert len(seen_prompts) == 3
+        assert all("玩家手动锚定的身份字典" in p and "小糖" in p and "小此" in p for p in seen_prompts)
+

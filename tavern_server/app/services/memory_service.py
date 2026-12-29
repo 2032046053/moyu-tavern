@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 from datetime import datetime, timezone
 import json
 import logging
@@ -49,6 +50,7 @@ from ..engine.memory_vault import (
     format_memory_entries_for_prompt,
     format_writing_directives_for_prompt,
     normalize_entry_kind,
+    normalize_identity_profiles,
     normalize_memory_aux_config,
     normalize_memory_db_config,
     recall_entries_classic,
@@ -1090,6 +1092,7 @@ async def extract_memory_for_range(
     existing_serialized = [serialize_memory_entry(r) for r in existing_orm]
 
     user_snap, model_snap, _label = resolve_aux_llm_target(db, user, purpose="extract") if use_llm else (None, None, "")
+    identity_profiles = normalize_identity_profiles(config.get("identityProfiles"))
     created_entries: List[Dict[str, Any]] = []
     tables_updated = False
     used_llm = False
@@ -1121,6 +1124,7 @@ async def extract_memory_for_range(
                 include_recall_tags=True,
                 include_tags=config.get("extractTagsInclude") or (),
                 exclude_tags=config.get("extractTagsExclude") or (),
+                identity_profiles=identity_profiles,
             )
             try:
                 raw, _billing = await run_aux_llm_completion(
@@ -1151,6 +1155,7 @@ async def extract_memory_for_range(
                                 entry_kind=raw_kind,
                                 char_name=character.name,
                                 user_name=user.nickname or "",
+                                identity_profiles=identity_profiles,
                             )
                             if cleaned["action"] == "drop_ooc":
                                 continue
@@ -1168,7 +1173,11 @@ async def extract_memory_for_range(
                             )
                     if isinstance(obj.get("tableUpdates"), dict):
                         # 仅当本批包含实际发生剧情时才允许更新剧情多维表，防止纯场外讨论污染表格
-                        story_batch = filter_story_dialogue_for_tables(batch, char_name=character.name)
+                        story_batch = filter_story_dialogue_for_tables(
+                            batch,
+                            char_name=character.name,
+                            identity_profiles=identity_profiles,
+                        )
                         if story_batch or any(
                             normalize_entry_kind(x.get("entryKind")) == ENTRY_KIND_STORY for x in parsed_entries
                         ):
@@ -1185,6 +1194,7 @@ async def extract_memory_for_range(
                 user_name=user.nickname or "旅人",
                 include_tags=config.get("extractTagsInclude") or (),
                 exclude_tags=config.get("extractTagsExclude") or (),
+                identity_profiles=identity_profiles,
             )
             parsed_entries.extend(fallbacks)
 
@@ -1270,6 +1280,7 @@ async def extract_memory_for_range(
         story_tail = filter_story_dialogue_for_tables(
             dialogue_slice[-max(4, int(config.get("contextDepth", 6))):],
             char_name=character.name,
+            identity_profiles=identity_profiles,
         )
         if story_tail:
             sql_fill_res = await fill_acu_sheets_sql_async(
@@ -1360,8 +1371,13 @@ async def fill_acu_sheets_sql_async(
             if _extract_msg_text(r)
         ]
 
-    # 过滤掉纯场外作者讨论/脑暴草案，防止未发生方案污染 ACU 剧情表
-    filtered_recent = filter_story_dialogue_for_tables(recent_messages, char_name=character.name)
+    # 过滤掉纯场外作者讨论/脑暴草案，并对混合楼层做句子级元叙事剥离，防止未发生方案污染 ACU 剧情表
+    identity_profiles = normalize_identity_profiles(config.get("identityProfiles"))
+    filtered_recent = filter_story_dialogue_for_tables(
+        recent_messages,
+        char_name=character.name,
+        identity_profiles=identity_profiles,
+    )
     if not init_only and recent_messages and not filtered_recent:
         append_memory_runtime_log(
             config,
@@ -1392,79 +1408,163 @@ async def fill_acu_sheets_sql_async(
         db.commit()
         return {"ok": False, "executed": 0, "failed": 0, "changedTables": [], "errors": ["未配置可用辅助模型"]}
 
-    retry_errors: Optional[List[str]] = None
-    last_exec: Dict[str, Any] = {"ok": False, "executed": 0, "failed": 0, "errors": [], "changedTables": [], "sheets": acu_sheets}
-    cur_sheets = acu_sheets
+    ordered_writable = [uid for uid, _ in iter_sheets(acu_sheets) if uid in writable_uids]
+    # 超过 6 张可写表（如 Aphrodite 24 表模板）自动按每批 6 张表并发执行，大幅提速并彻底避免超时
+    batch_size = 6
+    uid_batches: List[Set[str]] = (
+        [set(ordered_writable[i : i + batch_size]) for i in range(0, len(ordered_writable), batch_size)]
+        if len(ordered_writable) > batch_size
+        else [set(ordered_writable)]
+    )
+    sem = asyncio.Semaphore(3)
+    per_call_timeout = 55.0 if len(uid_batches) > 1 else 80.0
+    char_name_val = character.name
+    user_nick_val = user.nickname or "旅人"
+    user_id_val = user.id
 
-    for attempt in range(2):
-        prompts = build_acu_sql_fill_prompt(
-            cur_sheets,
-            recent_messages=recent_messages,
-            character_name=character.name,
-            user_name=user.nickname or "旅人",
-            writable_uids=writable_uids,
-            init_only=init_only,
-            retry_errors=retry_errors,
-        )
-        try:
-            raw, _billing = await run_aux_llm_completion(
-                user_id=user.id,
-                user_snapshot=user_snap,
-                model_snapshot=model_snap,
-                messages=prompts,
-                temperature=0.15,
-                max_tokens=3072,
-                timeout_sec=90.0,
-            )
-        except Exception as exc:
-            msg = f"SQL 模式辅助模型调用异常：{exc}"
-            append_memory_runtime_log(config, level="error", stage="sql_fill", message=msg)
-            session.memory_db_json = json.dumps(config, ensure_ascii=False)
-            db.commit()
-            return {"ok": False, "executed": 0, "failed": 1, "changedTables": [], "errors": [msg]}
+    async def _run_single_sql_batch(batch_uids: Set[str]) -> Dict[str, Any]:
+        async with sem:
+            local_sheets = copy.deepcopy(acu_sheets)
+            retry_errors: Optional[List[str]] = None
+            batch_logs: List[Tuple[str, str]] = []
+            last_res: Dict[str, Any] = {
+                "executed": 0,
+                "failed": 0,
+                "errors": [],
+                "changedTables": [],
+                "sheets": local_sheets,
+            }
+            for attempt in range(2):
+                prompts = build_acu_sql_fill_prompt(
+                    local_sheets,
+                    recent_messages=recent_messages,
+                    character_name=char_name_val,
+                    user_name=user_nick_val,
+                    writable_uids=batch_uids,
+                    init_only=init_only,
+                    retry_errors=retry_errors,
+                    identity_profiles=identity_profiles,
+                )
+                try:
+                    raw, _billing = await run_aux_llm_completion(
+                        user_id=user_id_val,
+                        user_snapshot=user_snap,
+                        model_snapshot=model_snap,
+                        messages=prompts,
+                        temperature=0.15,
+                        max_tokens=2560 if len(uid_batches) > 1 else 3072,
+                        timeout_sec=per_call_timeout,
+                    )
+                except Exception as exc:
+                    msg = f"SQL 模式辅助模型调用异常：{exc}"
+                    batch_logs.append(("error", msg))
+                    return {
+                        "batchUids": batch_uids,
+                        "executed": last_res["executed"],
+                        "failed": last_res["failed"] + 1,
+                        "errors": [*last_res["errors"], msg],
+                        "changedTables": last_res["changedTables"],
+                        "sheets": local_sheets,
+                        "logs": batch_logs,
+                    }
 
-        sql_block = extract_sql_from_llm(raw)
-        if not sql_block:
-            append_memory_runtime_log(config, level="info", stage="sql_fill", message="SQL 填表本轮无需更新（模型未输出 SQL）")
-            session.memory_db_json = json.dumps(config, ensure_ascii=False)
-            db.commit()
-            return {"ok": True, "executed": 0, "failed": 0, "changedTables": [], "errors": []}
+                sql_block = extract_sql_from_llm(raw)
+                if not sql_block:
+                    return {
+                        "batchUids": batch_uids,
+                        "executed": last_res["executed"],
+                        "failed": last_res["failed"],
+                        "errors": last_res["errors"],
+                        "changedTables": last_res["changedTables"],
+                        "sheets": local_sheets,
+                        "logs": batch_logs,
+                    }
 
-        exec_res = execute_sql_statements_on_sheets(
-            cur_sheets,
-            sql_block,
-            allow_write=True,
-            writable_uids=writable_uids,
-        )
-        cur_sheets = exec_res["sheets"]
-        last_exec = exec_res
-        if exec_res["failed"] == 0:
-            break
-        retry_errors = exec_res["errors"]
-        append_memory_runtime_log(
-            config,
-            level="warn",
-            stage="sql_fill",
-            message=f"第 {attempt + 1} 次 SQL 执行有 {exec_res['failed']} 条约束报错，准备自愈重试：{retry_errors[0][:120] if retry_errors else ''}",
-        )
+                exec_res = execute_sql_statements_on_sheets(
+                    local_sheets,
+                    sql_block,
+                    allow_write=True,
+                    writable_uids=batch_uids,
+                )
+                local_sheets = exec_res["sheets"]
+                last_res = exec_res
+                if exec_res["failed"] == 0:
+                    break
+                retry_errors = exec_res["errors"]
+                batch_logs.append(
+                    (
+                        "warn",
+                        f"第 {attempt + 1} 次 SQL 执行有 {exec_res['failed']} 条约束报错，准备自愈重试：{retry_errors[0][:120] if retry_errors else ''}",
+                    )
+                )
+
+            return {
+                "batchUids": batch_uids,
+                "executed": last_res["executed"],
+                "failed": last_res["failed"],
+                "errors": last_res["errors"],
+                "changedTables": last_res["changedTables"],
+                "sheets": local_sheets,
+                "logs": batch_logs,
+            }
+
+    if len(uid_batches) == 1:
+        batch_results = [await _run_single_sql_batch(uid_batches[0])]
+    else:
+        batch_results = list(await asyncio.gather(*(_run_single_sql_batch(bu) for bu in uid_batches)))
+
+    cur_sheets = copy.deepcopy(acu_sheets)
+    total_executed = 0
+    total_failed = 0
+    all_changed: List[str] = []
+    all_errors: List[str] = []
+    for br in batch_results:
+        for lv, msg in br.get("logs") or []:
+            append_memory_runtime_log(config, level=lv, stage="sql_fill", message=msg)
+        total_executed += int(br.get("executed") or 0)
+        total_failed += int(br.get("failed") or 0)
+        for tbl_name in br.get("changedTables") or []:
+            if tbl_name not in all_changed:
+                all_changed.append(tbl_name)
+        all_errors.extend(br.get("errors") or [])
+        br_sheets = br.get("sheets") or {}
+        for uid in br["batchUids"]:
+            if uid in br_sheets:
+                cur_sheets[uid] = br_sheets[uid]
 
     config["acuSheets"] = cur_sheets
-    log_level = "info" if last_exec["failed"] == 0 else "error"
+    if total_executed == 0 and total_failed == 0:
+        append_memory_runtime_log(config, level="info", stage="sql_fill", message="SQL 填表本轮无需更新（模型未输出 SQL）")
+        session.memory_db_json = json.dumps(config, ensure_ascii=False)
+        db.commit()
+        return {
+            "ok": True,
+            "executed": 0,
+            "failed": 0,
+            "changedTables": [],
+            "errors": [],
+            "batches": len(uid_batches),
+            "sheetsSummary": summarize_acu_sheets(cur_sheets),
+        }
+
+    log_level = "info" if total_failed == 0 else "error"
+    batch_note = f"（{len(uid_batches)} 批并行）" if len(uid_batches) > 1 else ""
     append_memory_runtime_log(
         config,
         level=log_level,
         stage="sql_fill",
-        message=f"SQL 填表完成：成功 {last_exec['executed']} 句 / 失败 {last_exec['failed']} 句，更新表：{', '.join(last_exec['changedTables']) or '无'}",
+        message=f"SQL 填表完成{batch_note}：成功 {total_executed} 句 / 失败 {total_failed} 句，更新表：{', '.join(all_changed) or '无'}",
     )
     session.memory_db_json = json.dumps(config, ensure_ascii=False)
     session.memory_version += 1
     db.commit()
     return {
-        "ok": last_exec["failed"] == 0,
-        "executed": last_exec["executed"],
-        "failed": last_exec["failed"],
-        "changedTables": last_exec["changedTables"],
-        "errors": last_exec["errors"],
+        "ok": total_failed == 0,
+        "executed": total_executed,
+        "failed": total_failed,
+        "changedTables": all_changed,
+        "errors": all_errors,
+        "batches": len(uid_batches),
         "sheetsSummary": summarize_acu_sheets(cur_sheets),
     }
 
@@ -1549,13 +1649,20 @@ async def backfill_memory_for_mode(
         missing = [r for r in rows if not json.loads(r.recall_tags_json or "[]")]
         if not missing:
             return {"updated": 0, "message": "所有纪要均已包含召回标签"}
+        identity_profiles = normalize_identity_profiles(config.get("identityProfiles"))
+        char_obj = db.get(Character, session.character_id)
+        char_name_val = char_obj.name if char_obj else ""
         user_snap, model_snap, _ = resolve_aux_llm_target(db, user, purpose="extract")
         updated = 0
         for offset in range(0, len(missing), 15):
             batch = missing[offset : offset + 15]
             applied_llm = False
             if user_snap is not None:
-                prompts = build_tag_backfill_prompt([serialize_memory_entry(r) for r in batch])
+                prompts = build_tag_backfill_prompt(
+                    [serialize_memory_entry(r) for r in batch],
+                    identity_profiles=identity_profiles,
+                    char_name=char_name_val,
+                )
                 try:
                     raw, _ = await run_aux_llm_completion(
                         user_id=user.id,
@@ -1573,9 +1680,19 @@ async def backfill_memory_for_mode(
                         for r in batch:
                             hit = by_idx.get(r.entry_index)
                             if hit and hit.get("recallTags"):
-                                r.recall_tags_json = json.dumps(hit["recallTags"][:12], ensure_ascii=False)
-                                if hit.get("entities"):
-                                    r.entities_json = json.dumps(hit["entities"][:10], ensure_ascii=False)
+                                cleaned = sanitize_entry_payload(
+                                    title=r.title or "",
+                                    summary=r.summary or "",
+                                    recall_tags=hit["recallTags"][:12],
+                                    entities=hit.get("entities") or [],
+                                    entry_kind=getattr(r, "entry_kind", ENTRY_KIND_STORY),
+                                    char_name=char_name_val,
+                                    user_name=user.nickname or "",
+                                    identity_profiles=identity_profiles,
+                                )
+                                r.recall_tags_json = json.dumps(cleaned["recallTags"][:12], ensure_ascii=False)
+                                if cleaned["entities"]:
+                                    r.entities_json = json.dumps(cleaned["entities"][:10], ensure_ascii=False)
                                 r.updated_at = _now()
                                 updated += 1
                                 applied_llm = True
@@ -1585,8 +1702,9 @@ async def backfill_memory_for_mode(
                 for r in batch:
                     heur = build_offline_heuristic_entry(
                         [{"seq": r.source_end_seq, "role": "assistant", "content": f"{r.title} {r.summary}"}],
-                        char_name="",
-                        user_name="",
+                        char_name=char_name_val,
+                        user_name=user.nickname or "",
+                        identity_profiles=identity_profiles,
                     )
                     if heur:
                         r.recall_tags_json = json.dumps(heur["recallTags"], ensure_ascii=False)
@@ -1878,6 +1996,7 @@ def sanitize_legacy_memory_entries(
     )
     wl_id = get_active_worldline_id(session)
     rows = load_session_memory_entries(db, session.id, wl_id)
+    identity_profiles = normalize_identity_profiles(config.get("identityProfiles"))
 
     cleaned_count = 0
     removed_ooc_count = 0
@@ -1898,6 +2017,7 @@ def sanitize_legacy_memory_entries(
             entry_kind=getattr(r, "entry_kind", ENTRY_KIND_STORY),
             char_name=character.name,
             user_name=user.nickname or "",
+            identity_profiles=identity_profiles,
         )
         if res["action"] == "drop_ooc":
             db.delete(r)
