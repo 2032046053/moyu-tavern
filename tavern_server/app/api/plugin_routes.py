@@ -25,7 +25,7 @@ from urllib.parse import quote, urljoin
 import uuid
 
 from fastapi import APIRouter, Cookie, Depends, File, Header, HTTPException, Query, Request, UploadFile
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, or_, select
@@ -95,6 +95,21 @@ from ..services.memory_service import (
     load_session_memory_entries,
     set_messages_hidden_by_ids,
     set_messages_hidden_state,
+)
+from ..services.plugin_sandbox_extras import (
+    SANDBOX_LLM_KEY_PREFIX,
+    VIRTUAL_ACU_TABLE_NAMES,
+    augment_acu_tables_with_native_memory,
+    build_full_memory_preface_for_plugin,
+    build_native_memory_virtual_worldbook,
+    extract_sandbox_token_from_auth,
+    fetch_task_hall_tasks,
+    import_task_hall_item_to_worldbook,
+    is_native_memory_worldbook_name,
+    list_sandbox_available_llm_models,
+    load_session_native_memory_bundle,
+    resolve_sandbox_llm_target,
+    sanitize_upstream_error_text,
 )
 from ..services.llm_client import resolve_llm_credentials, stream_llm_completion
 from ..services.wallet_holds import release_hold, reserve
@@ -231,6 +246,26 @@ class SandboxGenerateRawRequest(BaseModel):
     model: Optional[str] = None
 
 
+class SandboxOpenAIChatRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    model: Optional[str] = None
+    messages: List[Dict[str, Any]] = Field(default_factory=list)
+    temperature: Optional[Any] = None
+    max_tokens: Optional[Any] = None
+    max_completion_tokens: Optional[Any] = None
+    top_p: Optional[Any] = None
+    stream: bool = False
+
+
+class TaskHallImportWorldbookRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=160)
+    category: str = Field(default="任务规则", max_length=64)
+    content: str = Field(min_length=1, max_length=120000)
+    characterId: str = Field(default="", max_length=64)
+    worldbookTitle: str = Field(default="任务大厅规则库", max_length=120)
+
+
 def _coerce_opt_float(val: Any) -> Optional[float]:
     if val is None or isinstance(val, bool):
         return None
@@ -285,7 +320,7 @@ def _strip_thinking_tags(raw: str) -> str:
 
 
 def _format_sandbox_llm_error(exc: Exception) -> str:
-    """将上游超时、HTTP 状态码 JSON 错误或网络异常转换为简洁可读的中文提示。"""
+    """将上游超时、HTTP 状态码 JSON 错误或网络异常转换为脱敏且简洁可读的中文提示。"""
     if isinstance(exc, (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException)):
         return "请求超时（超过 120 秒），请稍后重试或减少单次提交的剧情长度"
     if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
@@ -303,9 +338,9 @@ def _format_sandbox_llm_error(exc: Exception) -> str:
                     detail = str(body.get("detail") or body.get("message") or "").strip()
         except Exception:
             detail = (exc.response.text or "").strip()
-        detail = re.sub(r"\s+", " ", detail)[:220]
+        detail = sanitize_upstream_error_text(re.sub(r"\s+", " ", detail), fallback="")[:220]
         return f"上游返回 HTTP {status}" + (f"：{detail}" if detail else "")
-    text = str(exc).strip()
+    text = sanitize_upstream_error_text(str(exc), fallback=exc.__class__.__name__)
     return text[:260] if text else exc.__class__.__name__
 
 
@@ -341,6 +376,7 @@ def _resolve_sandbox_main_connection(
             snap = OfficialModelSnapshot.from_model(om)
             if snap.has_api_key:
                 return "official", (om.display_name or om.model_name or "官方模型"), snap
+        return "none", "官方模型暂不可用", None
     base_url, api_key, custom_model = resolve_llm_credentials(user)
     if api_key and base_url:
         return "custom", (custom_model or "自定义模型"), None
@@ -455,21 +491,28 @@ def _normalize_sandbox_generate_messages(
                             "content": txt[:3200],
                         }
                     )
-                # 当存在已隐藏旧楼层或结构化记忆库时，把精炼纪要前置喂给导演插件避免失忆
-                wl_id = get_active_worldline_id(sess)
-                v_entries = [
-                    serialize_memory_entry(r)
-                    for r in load_session_memory_entries(db, sess.id, wl_id)[-15:]
-                ]
-                vault_preface = format_memory_entries_for_prompt(
-                    v_entries,
-                    macro_summary=mdb_cfg.get("macroSummary", ""),
-                    mode_label="压缩记忆前情",
-                )
+                # 当存在已隐藏旧楼层或结构化记忆库时，把全量原生记忆库编年史（AM0001..AMxxxx）+ 长期写作约定前置喂给插件避免失忆
+                native_bundle = load_session_native_memory_bundle(db, user, character_id=ch.id)
+                if native_bundle.get("hasData"):
+                    vault_preface = build_full_memory_preface_for_plugin(
+                        native_bundle,
+                        max_chars=36000,
+                    )
+                else:
+                    wl_id = get_active_worldline_id(sess)
+                    v_entries = [
+                        serialize_memory_entry(r)
+                        for r in load_session_memory_entries(db, sess.id, wl_id)
+                    ]
+                    vault_preface = format_memory_entries_for_prompt(
+                        v_entries,
+                        macro_summary=mdb_cfg.get("macroSummary", ""),
+                        mode_label="压缩记忆前情",
+                    )
             if history_msgs or vault_preface:
                 sys_head = [m for m in parsed if m["role"] == "system"]
                 non_sys = [m for m in parsed if m["role"] != "system"]
-                preface_list = [{"role": "system", "content": vault_preface[:6000]}] if vault_preface else []
+                preface_list = [{"role": "system", "content": vault_preface[:36000]}] if vault_preface else []
                 parsed = [*sys_head, *preface_list, *history_msgs, *non_sys]
 
     sys_prompt = str(req.systemPrompt or req.system_prompt or "").strip()
@@ -1251,6 +1294,45 @@ def list_plugin_slash_commands(
     db: Session = Depends(get_db),
 ):
     return {"commands": collect_user_plugin_slash_commands(db, current_user.id)}
+
+
+@router.get("/task-hall/tasks")
+async def list_task_hall_tasks(
+    kind: str = Query(default="all"),
+    category: str = Query(default=""),
+    q: str = Query(default=""),
+    forceRefresh: bool = Query(default=False),
+    current_user: User = Depends(get_current_user),
+):
+    """代理拉取并缓存状态栏配套「任务大厅」（https://renwu.momoaisite.com/）公开任务列表。"""
+    _ = current_user
+    return await fetch_task_hall_tasks(
+        kind=kind,
+        category=category,
+        query=q,
+        force_refresh=forceRefresh,
+    )
+
+
+@router.post("/task-hall/import-worldbook")
+def import_task_hall_to_worldbook(
+    req: TaskHallImportWorldbookRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """将任务大厅中的单条规则或详细任务一键导入用户世界书，并自动绑定启用至当前角色会话。"""
+    try:
+        return import_task_hall_item_to_worldbook(
+            db,
+            current_user,
+            title=req.title,
+            category=req.category,
+            content=req.content,
+            character_id=req.characterId,
+            worldbook_title=req.worldbookTitle,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.post("/install-template")
@@ -2336,7 +2418,7 @@ def _build_sandbox_state_payload(
                                 bound_wb_ids.append(str(b["worldbookId"]))
                 except Exception:
                     pass
-                chat_limit = 60 if for_host_boot else 160
+                chat_limit = 30 if for_host_boot else 160
                 rows = db.scalars(
                     select(ChatMessageEntity)
                     .where(ChatMessageEntity.chat_id == sess.id)
@@ -2361,7 +2443,7 @@ def _build_sandbox_state_payload(
                     except Exception:
                         is_hidden = False
                     if for_host_boot:
-                        trimmed_text = text[:6000]
+                        trimmed_text = text[:3500]
                         recent_chat.append(
                             {
                                 "id": row.id,
@@ -2405,18 +2487,17 @@ def _build_sandbox_state_payload(
     ).all()
     preset_summaries: List[Dict[str, Any]] = []
     active_preset_name = ""
-    full_extra_budget = 12
+    # 先确定实际生效的预设 ID：若用户默认预设 ID 不在列表中，提前回退到首条预设，避免首屏误发 prompts=[]
+    effective_active_preset_id = active_preset_id
+    if preset_rows and not any(pr.id == effective_active_preset_id for pr in preset_rows):
+        effective_active_preset_id = preset_rows[0].id
+        active_preset_id = effective_active_preset_id
+    # 首屏 host.html 仅内联当前激活预设的完整 prompts，其余预设按需拉取，立减 70%+ 内联体积并加速首帧启动
     for pr in preset_rows:
-        is_active = pr.id == active_preset_id
+        is_active = pr.id == effective_active_preset_id
         if is_active:
             active_preset_name = pr.name
-        include_full = True
-        if for_host_boot and not is_active:
-            if full_extra_budget > 0:
-                full_extra_budget -= 1
-                include_full = True
-            else:
-                include_full = False
+        include_full = True if not for_host_boot else is_active
         preset_summaries.append(
             _serialize_preset_for_sandbox(pr, include_prompts=include_full)
         )
@@ -2447,6 +2528,42 @@ def _build_sandbox_state_payload(
     wb_names = [wb.title for wb in user_wbs]
     bound_wb_names = [wb_by_id[wid].title for wid in bound_wb_ids if wid in wb_by_id]
 
+    # 全量同步墨屿原生结构化记忆库：暴露虚拟世界书（含全部 AM0001..AMxxxx 编年史）、ACU 只读编年史表与元数据
+    native_memory_bundle = load_session_native_memory_bundle(db, user, character_id=character_id)
+    virtual_wb_name = str(native_memory_bundle.get("worldbookName") or "")
+    if native_memory_bundle.get("hasData") and virtual_wb_name:
+        if virtual_wb_name not in wb_names:
+            wb_names.append(virtual_wb_name)
+        if virtual_wb_name not in bound_wb_names:
+            bound_wb_names.append(virtual_wb_name)
+        acu_tables = augment_acu_tables_with_native_memory(acu_tables, native_memory_bundle)
+
+    memory_vault_meta = {
+        "hasData": bool(native_memory_bundle.get("hasData")),
+        "virtualWorldbookName": virtual_wb_name,
+        "worldlineId": native_memory_bundle.get("worldlineId", "wl_main"),
+        "totalEntries": int(native_memory_bundle.get("totalEntries") or 0),
+        "storyCount": len(native_memory_bundle.get("storyEntries") or []),
+        "directiveCount": len(native_memory_bundle.get("writingDirectives") or []),
+        "hasMacroSummary": bool(native_memory_bundle.get("macroSummary")),
+        "customTableCount": len(native_memory_bundle.get("customTables") or []),
+    }
+
+    default_llm_model, sandbox_llm_models = list_sandbox_available_llm_models(db, user)
+    sandbox_llm_default = {
+        "ready": bool(sandbox_llm_models) or conn_channel != "none",
+        "baseUrlPath": f"/api/plugins/sandbox/{plugin.id}/llm/v1",
+        "model": default_llm_model,
+        "models": [
+            {
+                "id": m["id"],
+                "displayName": m.get("display_name") or m["id"],
+                "channel": m.get("channel") or "",
+            }
+            for m in sandbox_llm_models[:30]
+        ],
+    }
+
     meta_bucket = settings_obj.get("__chatMetadata")
     meta_key = character_id or "_global"
     chat_metadata = (
@@ -2455,7 +2572,7 @@ def _build_sandbox_state_payload(
         else {}
     )
 
-    return {
+    payload_out: Dict[str, Any] = {
         "pluginId": plugin.id,
         "slug": plugin.slug,
         "pluginName": plugin.name,
@@ -2481,7 +2598,12 @@ def _build_sandbox_state_payload(
         "chat": recent_chat,
         "maxContext": session_max_context,
         "acuTables": acu_tables,
+        "memoryVaultMeta": memory_vault_meta,
+        "sandboxLlmDefault": sandbox_llm_default,
     }
+    if not for_host_boot:
+        payload_out["memoryVault"] = native_memory_bundle
+    return payload_out
 
 
 @router.get("/sandbox/{plugin_id}/state")
@@ -2896,6 +3018,53 @@ def _render_sandbox_host_html(
       font-weight: 700;
       cursor: pointer;
     }}
+    #moyu_docked_reopen_card .secondary-btn {{
+      background: rgba(148, 163, 184, 0.2);
+      color: {fg_color};
+      margin-left: 8px;
+    }}
+    /* 沙盒首屏即时加载骨架：避免切到 NDE 等重型插件时出现整屏死黑 */
+    #moyu_boot_splash {{
+      position: fixed;
+      inset: 0;
+      z-index: 2147483620;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      padding: 20px;
+      background: {bg_color};
+      color: {fg_color};
+      transition: opacity 0.22s ease, visibility 0.22s ease;
+    }}
+    #moyu_boot_splash.moyu-splash-hidden {{
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }}
+    .moyu-boot-spinner {{
+      width: 28px;
+      height: 28px;
+      border-radius: 999px;
+      border: 2.5px solid {"rgba(31,36,48,0.14)" if is_light else "rgba(255,255,255,0.16)"};
+      border-top-color: #fb7299;
+      animation: moyuBootSpin 0.8s linear infinite;
+    }}
+    .moyu-boot-title {{
+      font-size: 13.5px;
+      font-weight: 700;
+      letter-spacing: 0.2px;
+    }}
+    .moyu-boot-sub {{
+      font-size: 11.8px;
+      opacity: 0.68;
+      text-align: center;
+      max-width: 240px;
+    }}
+    @keyframes moyuBootSpin {{
+      to {{ transform: rotate(360deg); }}
+    }}
     #moyu_float_helper {{
       display: flex;
       align-items: center;
@@ -3061,6 +3230,11 @@ def _render_sandbox_host_html(
   {css_tag}
 </head>
 <body>
+  <div id="moyu_boot_splash">
+    <div class="moyu-boot-spinner"></div>
+    <div class="moyu-boot-title">{safe_title}</div>
+    <div class="moyu-boot-sub" id="moyu_boot_sub">正在连接酒馆数据并展开面板…</div>
+  </div>
   <div class="moyu-sandbox-banner">
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
       <span class="moyu-sandbox-pill">● SillyTavern 沙盒运行中</span>
@@ -3072,9 +3246,12 @@ def _render_sandbox_host_html(
   <div id="moyu_script_buttons_bar"></div>
   <div id="moyu_float_helper"></div>
   <div id="moyu_docked_reopen_card">
-    <div class="title">状态栏面板已收起</div>
-    <div class="desc">点击下方按钮可随时重新展开当前插件的状态栏面板</div>
-    <button type="button" id="moyu_docked_reopen_btn">重新展开状态栏</button>
+    <div class="title" id="moyu_reopen_title">状态栏面板已收起</div>
+    <div class="desc" id="moyu_reopen_desc">点击下方按钮可随时重新展开当前插件的状态栏面板</div>
+    <div>
+      <button type="button" id="moyu_docked_reopen_btn">展开插件面板</button>
+      <button type="button" id="moyu_docked_reload_btn" class="secondary-btn">重新加载</button>
+    </div>
   </div>
   <div id="top-bar"></div>
   <div id="top-settings-holder"></div>
@@ -3257,21 +3434,120 @@ def _render_sandbox_host_html(
             }}));
           }}
           let rewrittenUrl = '';
-          if (urlStr.startsWith('api/plugins/sandbox/')) {{
-            rewrittenUrl = '/' + urlStr;
-          }} else if (urlStr.startsWith('/api/plugins/sandbox/')) {{
-            rewrittenUrl = urlStr;
-          }} else if (urlStr.startsWith('/scripts/') || urlStr === '/script.js') {{
-            rewrittenUrl = SANDBOX_BASE + urlStr.replace(/^\\/+/, '');
-          }} else if (urlStr.startsWith('scripts/extensions/')) {{
-            rewrittenUrl = SANDBOX_BASE + urlStr;
+          let isOwnSandboxLlmReq = false;
+          try {{
+            const resolvedUrlObj = new URL(urlStr, window.location.href);
+            if (
+              resolvedUrlObj.origin === window.location.origin &&
+              /^\\/api\\/plugins\\/sandbox\\/[^/]+\\/llm(\\/v1)?\\/(models|chat\\/completions)\\/?$/i.test(resolvedUrlObj.pathname)
+            ) {{
+              isOwnSandboxLlmReq = true;
+              rewrittenUrl = resolvedUrlObj.pathname + resolvedUrlObj.search;
+            }}
+          }} catch (_) {{}}
+          if (!rewrittenUrl) {{
+            if (urlStr.startsWith('api/plugins/sandbox/')) {{
+              rewrittenUrl = '/' + urlStr;
+            }} else if (urlStr.startsWith('/api/plugins/sandbox/')) {{
+              rewrittenUrl = urlStr;
+            }} else if (urlStr.startsWith('/scripts/') || urlStr === '/script.js') {{
+              rewrittenUrl = SANDBOX_BASE + urlStr.replace(/^\\/+/, '');
+            }} else if (urlStr.startsWith('scripts/extensions/')) {{
+              rewrittenUrl = SANDBOX_BASE + urlStr;
+            }}
           }}
           if (rewrittenUrl) {{
+            const isReqObj = typeof Request !== 'undefined' && (input instanceof Request);
             const nextInit = Object.assign({{}}, init || {{}});
-            const hdrs = new Headers(nextInit.headers || (typeof input !== 'string' ? input.headers : undefined) || {{}});
-            if (!hdrs.has('X-Plugin-Sandbox-Token')) hdrs.set('X-Plugin-Sandbox-Token', STOKEN);
+            const hdrs = new Headers(nextInit.headers || (isReqObj ? input.headers : undefined) || {{}});
+            hdrs.set('X-Plugin-Sandbox-Token', STOKEN);
+            if (isOwnSandboxLlmReq) {{
+              // 自动续签墨屿沙盒第二 LLM 令牌，杜绝跨会话刷新后旧 stoken 401
+              hdrs.set('Authorization', 'Bearer sk-moyu-sandbox-' + STOKEN);
+            }}
             nextInit.headers = hdrs;
-            return _origFetch(rewrittenUrl, nextInit);
+            const buildFetchTarget = () => {{
+              if (isReqObj) {{
+                // 保留原始 Request 的 method/body/signal 等属性，仅替换 URL 与注入令牌头
+                return new Request(rewrittenUrl, Object.assign({{
+                  method: nextInit.method || input.method,
+                  headers: hdrs,
+                  signal: nextInit.signal || input.signal,
+                }}, nextInit.body !== undefined ? {{ body: nextInit.body }} : (input.method !== 'GET' && input.method !== 'HEAD' ? {{ body: input.clone().body, duplex: 'half' }} : {{}})));
+              }}
+              return rewrittenUrl;
+            }};
+            if (isOwnSandboxLlmReq && /\\/chat\\/completions/i.test(rewrittenUrl)) {{
+              return (async () => {{
+                let cachedReqText = '';
+                if (typeof nextInit.body === 'string') {{
+                  cachedReqText = nextInit.body;
+                }} else if (isReqObj && input.method !== 'GET' && input.method !== 'HEAD') {{
+                  try {{ cachedReqText = await input.clone().text(); }} catch (_) {{}}
+                }}
+                const target = isReqObj
+                  ? new Request(rewrittenUrl, {{
+                      method: nextInit.method || input.method || 'POST',
+                      headers: hdrs,
+                      body: nextInit.body !== undefined ? nextInit.body : (cachedReqText || undefined),
+                      signal: nextInit.signal || input.signal,
+                    }})
+                  : rewrittenUrl;
+                const resp = isReqObj ? await _origFetch(target) : await _origFetch(target, nextInit);
+                if (resp.status === 400 && window.__MOYU_HOST_LOCAL_LLM_STATE__?.active) {{
+                  try {{
+                    const rawBody = cachedReqText || (typeof nextInit.body === 'string' ? nextInit.body : '{{}}');
+                    const bodyObj = JSON.parse(rawBody || '{{}}');
+                    const runner = window.__MOYU_ST_RUNTIME__?.stContext?.generateRaw;
+                    if (typeof runner === 'function' && Array.isArray(bodyObj.messages) && bodyObj.messages.length > 0) {{
+                      const content = await runner({{
+                        messages: Array.isArray(bodyObj.messages) ? bodyObj.messages : undefined,
+                        temperature: bodyObj.temperature,
+                        maxTokens: bodyObj.max_tokens || bodyObj.max_completion_tokens,
+                      }});
+                      const modelName = window.__MOYU_HOST_LOCAL_LLM_STATE__?.modelName || bodyObj.model || 'moyu-local';
+                      if (bodyObj.stream) {{
+                        const sse = 'data: ' + JSON.stringify({{
+                          id: 'moyu-local-' + Date.now(),
+                          object: 'chat.completion.chunk',
+                          model: modelName,
+                          choices: [{{ index: 0, delta: {{ content: String(content ?? '') }}, finish_reason: null }}],
+                        }}) + '\\n\\ndata: ' + JSON.stringify({{
+                          id: 'moyu-local-' + Date.now(),
+                          object: 'chat.completion.chunk',
+                          model: modelName,
+                          choices: [{{ index: 0, delta: {{}}, finish_reason: 'stop' }}],
+                        }}) + '\\n\\ndata: [DONE]\\n\\n';
+                        return new Response(sse, {{ status: 200, headers: {{ 'Content-Type': 'text/event-stream' }} }});
+                      }}
+                      return new Response(JSON.stringify({{
+                        id: 'moyu-local-' + Date.now(),
+                        object: 'chat.completion',
+                        model: modelName,
+                        choices: [{{ index: 0, message: {{ role: 'assistant', content: String(content ?? '') }}, finish_reason: 'stop' }}],
+                      }}), {{ status: 200, headers: {{ 'Content-Type': 'application/json' }} }});
+                    }}
+                  }} catch (_) {{}}
+                }}
+                return resp;
+              }})();
+            }}
+            if (isReqObj) {{
+              return (async () => {{
+                let reqBodyText = undefined;
+                if (nextInit.body === undefined && input.method !== 'GET' && input.method !== 'HEAD') {{
+                  try {{ reqBodyText = await input.clone().text(); }} catch (_) {{}}
+                }}
+                const reqCopy = new Request(rewrittenUrl, {{
+                  method: nextInit.method || input.method,
+                  headers: hdrs,
+                  body: nextInit.body !== undefined ? nextInit.body : reqBodyText,
+                  signal: nextInit.signal || input.signal,
+                }});
+                return _origFetch(reqCopy);
+              }})();
+            }}
+            return _origFetch(buildFetchTarget(), nextInit);
           }}
         }}
       }} catch (_) {{}}
@@ -4341,6 +4617,13 @@ def _render_sandbox_host_html(
         }}
       }}
 
+      const _isSystemStateBlock = (txt) => {{
+        const s = String(txt || '').trim();
+        if (!s) return false;
+        if (/^(?:\\\\n)+\\s*</.test(s)) return true;
+        return /<(?:current_event|progress|world_info|story_state|memory_vault|story_progress|system_prompt)\\b/i.test(s);
+      }};
+
       // 若插件监听了 CHAT_COMPLETION_SETTINGS_READY，使用干净中性基线做无副作用试探，完整捕获全部参数与注入改写
       const readyListeners = listeners.get(event_types.CHAT_COMPLETION_SETTINGS_READY) || [];
       if (readyListeners.length > 0) {{
@@ -4401,21 +4684,26 @@ def _render_sandbox_host_html(
         if (typeof probe.seed === 'number' && Number.isFinite(probe.seed)) extraBody.seed = Math.floor(probe.seed);
         if (typeof probe.repetition_penalty === 'number' && Number.isFinite(probe.repetition_penalty)) extraBody.repetition_penalty = probe.repetition_penalty;
         if (Array.isArray(probe.messages) && probe.messages.length > 2) {{
-          const extraMsgs = probe.messages.filter(m => m && m.content !== '__moyu_probe_sys__' && m.content !== '__moyu_probe_user__');
-          for (let ei = 0; ei < extraMsgs.length; ei++) {{
-            const em = extraMsgs[ei];
+          const userIdx = probe.messages.findIndex(m => m && m.content === '__moyu_probe_user__');
+          let extraSeq = 0;
+          for (let origIdx = 0; origIdx < probe.messages.length; origIdx++) {{
+            const em = probe.messages[origIdx];
+            if (!em || em.content === '__moyu_probe_sys__' || em.content === '__moyu_probe_user__') continue;
             const txt = String(em.content || '').trim();
             if (!txt) continue;
+            extraSeq += 1;
             const role = ['system', 'user', 'assistant'].includes(String(em.role || '')) ? String(em.role) : 'system';
-            if (role === 'assistant' && probe.messages[probe.messages.length - 1] === em) {{
+            const isSysData = _isSystemStateBlock(txt);
+            const isBeforeUser = userIdx >= 0 && origIdx < userIdx;
+            if (role === 'assistant' && !isSysData && !isBeforeUser && origIdx === probe.messages.length - 1) {{
               patch.assistantPrefill = txt.slice(0, 500);
             }} else {{
               readyInjections.push({{
-                id: 'st_ready_s_' + (ei + 1),
-                name: '脚本动态注入 ' + (ei + 1),
-                position: 'after_last_user',
-                role,
-                depth: 0,
+                id: 'st_ready_s_' + extraSeq,
+                name: '脚本动态注入 ' + extraSeq,
+                position: (isSysData || isBeforeUser) ? 'before_last_user' : 'after_last_user',
+                role: isSysData ? 'system' : role,
+                depth: (isSysData || isBeforeUser) ? 1 : 0,
                 content: txt.slice(0, 8000),
                 enabled: true,
               }});
@@ -4438,21 +4726,26 @@ def _render_sandbox_host_html(
           try {{ fn(pEvent); }} catch (_) {{}}
         }}
         if (Array.isArray(pEvent.chat) && pEvent.chat.length > 2) {{
-          const extraMsgs = pEvent.chat.filter(m => m && m.content !== '__moyu_probe_sys__' && m.content !== '__moyu_probe_user__');
-          for (let ei = 0; ei < extraMsgs.length; ei++) {{
-            const em = extraMsgs[ei];
+          const userIdx = pEvent.chat.findIndex(m => m && m.content === '__moyu_probe_user__');
+          let extraSeq = 0;
+          for (let origIdx = 0; origIdx < pEvent.chat.length; origIdx++) {{
+            const em = pEvent.chat[origIdx];
+            if (!em || em.content === '__moyu_probe_sys__' || em.content === '__moyu_probe_user__') continue;
             const txt = String(em.content || '').trim();
             if (!txt) continue;
+            extraSeq += 1;
             const role = ['system', 'user', 'assistant'].includes(String(em.role || '')) ? String(em.role) : 'system';
-            if (role === 'assistant' && pEvent.chat[pEvent.chat.length - 1] === em && !patch.assistantPrefill) {{
+            const isSysData = _isSystemStateBlock(txt);
+            const isBeforeUser = userIdx >= 0 && origIdx < userIdx;
+            if (role === 'assistant' && !isSysData && !isBeforeUser && origIdx === pEvent.chat.length - 1 && !patch.assistantPrefill) {{
               patch.assistantPrefill = txt.slice(0, 500);
             }} else {{
               readyInjections.push({{
-                id: 'st_ready_p_' + (ei + 1),
-                name: '脚本提示词钩子 ' + (ei + 1),
-                position: 'after_last_user',
-                role,
-                depth: 0,
+                id: 'st_ready_p_' + extraSeq,
+                name: '脚本提示词钩子 ' + extraSeq,
+                position: (isSysData || isBeforeUser) ? 'before_last_user' : 'after_last_user',
+                role: isSysData ? 'system' : role,
+                depth: (isSysData || isBeforeUser) ? 1 : 0,
                 content: txt.slice(0, 8000),
                 enabled: true,
               }});
@@ -5261,6 +5554,138 @@ def _render_sandbox_host_html(
       }};
     }} catch (_) {{}}
 
+    // 4.1.5 插件第二 LLM 接口默认预填与自动续签（将酒馆已有模型连接直接填好，点「获取模型/测试连接」开箱即通）
+    const _llmDefaultMeta = (INITIAL.sandboxLlmDefault && typeof INITIAL.sandboxLlmDefault === 'object') ? INITIAL.sandboxLlmDefault : {{}};
+    const _sandboxLlmBaseUrl = window.location.origin + String(_llmDefaultMeta.baseUrlPath || ('/api/plugins/sandbox/' + INITIAL.pluginId + '/llm/v1'));
+    const _sandboxLlmApiKey = 'sk-moyu-sandbox-' + STOKEN;
+    const _sandboxLlmModel = String(_llmDefaultMeta.model || INITIAL.activeModel || 'moyu-main').trim();
+    const _MOYU_SANDBOX_LLM = {{
+      ready: Boolean(_llmDefaultMeta.ready || INITIAL.mainConnectionReady),
+      baseUrl: _sandboxLlmBaseUrl,
+      apiKey: _sandboxLlmApiKey,
+      model: _sandboxLlmModel,
+      temperature: 1,
+      stream: false,
+      models: Array.isArray(_llmDefaultMeta.models) ? _llmDefaultMeta.models : [],
+    }};
+    window.__MOYU_SANDBOX_LLM__ = _MOYU_SANDBOX_LLM;
+    window.__MOYU_HOST_LOCAL_LLM_STATE__ = _hostLocalLlm;
+
+    function _isPlaceholderOrMoyuBaseUrl(rawUrl) {{
+      const u = String(rawUrl || '').trim().toLowerCase();
+      if (!u) return true;
+      if (u.includes('/api/plugins/sandbox/') && u.includes('/llm')) return true;
+      if (u === 'http://127.0.0.1:11434/v1' || u === 'http://localhost:11434/v1' || u === 'https://api.openai.com/v1') return true;
+      return false;
+    }}
+
+    function _ensureAphroditeAndStoredSecondLlm(force = false) {{
+      try {{
+        const key = 'acu-role-monitor-llm';
+        let cur = null;
+        try {{
+          const raw = window.localStorage.getItem(key);
+          if (raw) cur = JSON.parse(raw);
+        }} catch (_) {{ cur = null; }}
+        const curBase = cur && typeof cur === 'object' ? String(cur.baseUrl || '').trim() : '';
+        if (force || !cur || typeof cur !== 'object' || _isPlaceholderOrMoyuBaseUrl(curBase)) {{
+          const availIds = (_MOYU_SANDBOX_LLM.models || []).map((m) => String(m.id || '')).filter(Boolean);
+          const curModel = cur && typeof cur === 'object' ? String(cur.model || '').trim() : '';
+          const nextModel = (curModel && (!availIds.length || availIds.includes(curModel))) ? curModel : _sandboxLlmModel;
+          const nextCfg = {{
+            baseUrl: _sandboxLlmBaseUrl,
+            apiKey: _sandboxLlmApiKey,
+            model: nextModel,
+            temperature: (cur && typeof cur.temperature === 'number' && !Number.isNaN(cur.temperature)) ? cur.temperature : 1,
+            stream: Boolean(cur && cur.stream),
+          }};
+          window.localStorage.setItem(key, JSON.stringify(nextCfg));
+        }}
+      }} catch (_) {{}}
+    }}
+    _ensureAphroditeAndStoredSecondLlm(false);
+
+    function _setDomInputValue(el, val) {{
+      if (!el || el.disabled || el.readOnly) return;
+      try {{
+        const proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+        const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+        if (desc && typeof desc.set === 'function') desc.set.call(el, val);
+        else el.value = val;
+        el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+        el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+      }} catch (_) {{}}
+    }}
+
+    let _lastAutofillDomAt = 0;
+    function _bindUserEditGuard(el) {{
+      if (!el || el.dataset.moyuEditGuard === '1') return;
+      el.dataset.moyuEditGuard = '1';
+      el.addEventListener('input', (ev) => {{
+        if (ev && ev.isTrusted) el.dataset.moyuUserEdited = '1';
+      }});
+    }}
+
+    function _autofillSecondLlmDomInputs(forceRun = false) {{
+      try {{
+        const now = Date.now();
+        if (!forceRun && now - _lastAutofillDomAt < 300) return;
+        _lastAutofillDomAt = now;
+        const inputs = Array.from(document.querySelectorAll('input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="file"]):not([type="range"]):not([type="number"]):not([type="color"])'));
+        if (!inputs.length) return;
+        const urlRe = /(11434|\\/v1|api\\s*地址|接口地址|base\\s*url|endpoint|openai|proxy|反代|地址\\s*[（(])/i;
+        const keyRe = /(sk-|api\\s*key|密钥|key\\s*[（(]|令牌|token)/i;
+        const modelRe = /(获取模型|model|模型名|模型\\s*id|选择模型|输入模型)/i;
+        const getHint = (el) => {{
+          const lbl = el.id ? (document.querySelector('label[for="' + el.id.replace(/"/g, '') + '"]')?.textContent || '') : '';
+          const prevTxt = el.previousElementSibling ? (el.previousElementSibling.textContent || '') : '';
+          const parentLbl = el.closest('label') ? (el.closest('label').textContent || '') : '';
+          return [el.placeholder || '', el.name || '', el.id || '', el.getAttribute('aria-label') || '', lbl, prevTxt, parentLbl].join(' ').slice(0, 180);
+        }};
+        for (const urlInp of inputs) {{
+          if (!forceRun && (urlInp.dataset.moyuLlmAutofilled === '1' || urlInp.dataset.moyuUserEdited === '1')) continue;
+          const hint = getHint(urlInp);
+          if (!urlRe.test(hint)) continue;
+          const scope = urlInp.closest('form, section, .crm-modal, .crm-panel, .inline-drawer-content, [class*="modal"], [class*="panel"], [class*="card"], [class*="setting"]') || document.body;
+          const scopeInputs = Array.from(scope.querySelectorAll('input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="file"]):not([type="range"]):not([type="number"]):not([type="color"])'));
+          const keyInp = scopeInputs.find((i) => i !== urlInp && (i.type === 'password' || keyRe.test(getHint(i))));
+          const modelInp = scopeInputs.find((i) => i !== urlInp && i !== keyInp && modelRe.test(getHint(i)));
+          if (!keyInp && !modelInp) continue;
+          const curUrl = String(urlInp.value || '').trim();
+          if (forceRun || _isPlaceholderOrMoyuBaseUrl(curUrl)) {{
+            _bindUserEditGuard(urlInp);
+            urlInp.dataset.moyuLlmAutofilled = '1';
+            _setDomInputValue(urlInp, _sandboxLlmBaseUrl);
+            if (keyInp && (forceRun || keyInp.dataset.moyuUserEdited !== '1')) {{
+              const curK = String(keyInp.value || '').trim();
+              if (forceRun || !curK || curK.startsWith('sk-moyu-sandbox-')) {{
+                _bindUserEditGuard(keyInp);
+                keyInp.dataset.moyuLlmAutofilled = '1';
+                _setDomInputValue(keyInp, _sandboxLlmApiKey);
+              }}
+            }}
+            if (modelInp && (forceRun || modelInp.dataset.moyuUserEdited !== '1')) {{
+              const curM = String(modelInp.value || '').trim();
+              if (forceRun || !curM) {{
+                _bindUserEditGuard(modelInp);
+                modelInp.dataset.moyuLlmAutofilled = '1';
+                _setDomInputValue(modelInp, _sandboxLlmModel);
+              }}
+            }}
+          }}
+        }}
+      }} catch (_) {{}}
+    }}
+
+    window.MoyuSandboxLlm = {{
+      getConfig: () => Object.assign({{}}, _MOYU_SANDBOX_LLM),
+      fillDefault: () => {{
+        _ensureAphroditeAndStoredSecondLlm(true);
+        _autofillSecondLlmDomInputs(true);
+        return Object.assign({{}}, _MOYU_SANDBOX_LLM);
+      }},
+    }};
+
     // 4.2 同步扩展数据变量（兼容酒馆助手 getVariables / replaceVariables / insertOrAssignVariables）
     Object.assign(localVariables, extension_settings || {{}});
     let _varSyncTimer = null;
@@ -5424,7 +5849,8 @@ def _render_sandbox_host_html(
       getWorldbook: async (name) => {{
         const targetName = String(name || boundWorldbookNames[0] || worldbookNames[0] || '').trim();
         if (!targetName) return [];
-        const resp = await fetch('./worldbooks/by-name?name=' + encodeURIComponent(targetName) + '&stoken=' + encodeURIComponent(STOKEN));
+        const charPart = INITIAL.characterId ? ('&characterId=' + encodeURIComponent(INITIAL.characterId)) : '';
+        const resp = await fetch('./worldbooks/by-name?name=' + encodeURIComponent(targetName) + charPart + '&stoken=' + encodeURIComponent(STOKEN));
         if (!resp.ok) return [];
         const data = await resp.json().catch(() => ({{}}));
         return Array.isArray(data?.entries) ? data.entries : [];
@@ -5867,6 +6293,50 @@ def _render_sandbox_host_html(
       }},
     }};
 
+    // 4.5 墨屿原生结构化记忆库直读 API（全量 80+ 条剧情纪要、作者写作约定、大总结与多维表按需实时拉取）
+    let _memoryVaultCache = (INITIAL.memoryVault && typeof INITIAL.memoryVault === 'object') ? INITIAL.memoryVault : null;
+    async function _fetchNativeMemoryVault(force = false) {{
+      if (!force && _memoryVaultCache) return _memoryVaultCache;
+      try {{
+        const charPart = INITIAL.characterId ? ('characterId=' + encodeURIComponent(INITIAL.characterId) + '&') : '';
+        const resp = await fetch('./memory-vault?' + charPart + 'stoken=' + encodeURIComponent(STOKEN));
+        if (resp.ok) {{
+          const data = await resp.json().catch(() => null);
+          if (data && typeof data === 'object') {{
+            _memoryVaultCache = data;
+            return data;
+          }}
+        }}
+      }} catch (_) {{}}
+      return _memoryVaultCache || {{
+        hasData: false,
+        worldbookName: INITIAL.memoryVaultMeta?.virtualWorldbookName || '',
+        storyEntries: [],
+        writingDirectives: [],
+        macroSummary: '',
+        customTables: [],
+        totalEntries: 0,
+      }};
+    }}
+    window.MoyuMemoryVaultAPI = {{
+      getMeta: () => Object.assign({{}}, INITIAL.memoryVaultMeta || {{}}),
+      getWorldbookName: () => String(INITIAL.memoryVaultMeta?.virtualWorldbookName || ''),
+      getAll: (force = false) => _fetchNativeMemoryVault(Boolean(force)),
+      refresh: () => _fetchNativeMemoryVault(true),
+      getEntries: async (force = false) => {{
+        const d = await _fetchNativeMemoryVault(Boolean(force));
+        return Array.isArray(d?.storyEntries) ? d.storyEntries : [];
+      }},
+      getDirectives: async (force = false) => {{
+        const d = await _fetchNativeMemoryVault(Boolean(force));
+        return Array.isArray(d?.writingDirectives) ? d.writingDirectives : [];
+      }},
+      getMacroSummary: async (force = false) => {{
+        const d = await _fetchNativeMemoryVault(Boolean(force));
+        return String(d?.macroSummary || '');
+      }},
+    }};
+
     window.SillyTavern = {{ getContext: () => stContext }};
     window.__MOYU_ST_RUNTIME__ = {{
       stContext,
@@ -5877,6 +6347,7 @@ def _render_sandbox_host_html(
       extension_prompts,
       presetManagerShim,
       saveSettingsDebounced,
+      INITIAL,
     }};
     function _syncServerStatsIntoSandbox(freshSettings) {{
       if (!freshSettings || typeof freshSettings !== 'object') return;
@@ -5965,6 +6436,18 @@ def _render_sandbox_host_html(
           _acuTablesCache = fresh.acuTables;
           _emitAcuTableUpdated();
         }}
+        if (fresh.memoryVault && typeof fresh.memoryVault === 'object') {{
+          _memoryVaultCache = fresh.memoryVault;
+        }}
+        if (fresh.memoryVaultMeta && typeof fresh.memoryVaultMeta === 'object') {{
+          INITIAL.memoryVaultMeta = fresh.memoryVaultMeta;
+        }}
+        if (Array.isArray(fresh.worldbookNames)) {{
+          worldbookNames.splice(0, worldbookNames.length, ...fresh.worldbookNames);
+        }}
+        if (Array.isArray(fresh.boundWorldbookNames)) {{
+          boundWorldbookNames.splice(0, boundWorldbookNames.length, ...fresh.boundWorldbookNames);
+        }}
         await eventSource.emit(event_types.SETTINGS_UPDATED, fresh);
         return fresh;
       }},
@@ -5996,9 +6479,29 @@ def _render_sandbox_host_html(
     let _primaryHiddenModal = null;
     let _lastBallMetaSig = '';
     let _autoOpenedFloatPanel = false;
+    let _autoOpenAttempts = 0;
+    let _autoOpenTimer = null;
     let _autoClickedScriptStatusBtn = false;
     let _everSawDockedMainPanel = false;
     let _delayedScriptBtnTimer = null;
+    let _bootSplashHidden = false;
+    let _primaryMenuTrigger = null;
+
+    function _dismissBootSplash(hasVisibleUi = true) {{
+      if (_bootSplashHidden) return;
+      _bootSplashHidden = true;
+      const sp = document.getElementById('moyu_boot_splash');
+      if (sp) {{
+        sp.classList.add('moyu-splash-hidden');
+        setTimeout(() => {{ try {{ sp.style.display = 'none'; }} catch (_) {{}} }}, 260);
+      }}
+      notifyParent('sandbox_ui_ready', {{ hasVisibleUi: Boolean(hasVisibleUi), pluginId: INITIAL.pluginId }});
+    }}
+
+    const _reloadBtn = document.getElementById('moyu_docked_reload_btn');
+    if (_reloadBtn) {{
+      _reloadBtn.onclick = () => {{ window.location.reload(); }};
+    }}
 
     function _isFullScreenOverlayModal(el, cs, r) {{
       try {{
@@ -6071,18 +6574,21 @@ def _render_sandbox_host_html(
 
     const _reopenBtn = document.getElementById('moyu_docked_reopen_btn');
     if (_reopenBtn) {{
-      _reopenBtn.onclick = () => {{
+      const _reopenBtnAction = () => {{
         const card = document.getElementById('moyu_docked_reopen_card');
         if (card) card.style.display = 'none';
         const statusBtn = _findPreferredScriptStatusButton();
         if (statusBtn && typeof statusBtn.click === 'function') {{
           statusBtn.click();
+        }} else if (_primaryMenuTrigger) {{
+          _fireFloatingTrigger(_primaryMenuTrigger);
         }} else {{
           toggleScriptFloatingPanel();
         }}
         setTimeout(inspectFloatingWidgets, 180);
-        setTimeout(inspectFloatingWidgets, 480);
+        setTimeout(inspectFloatingWidgets, 560);
       }};
+      _reopenBtn.onclick = _reopenBtnAction;
     }}
 
     function _extractFloatBallVisual(el) {{
@@ -6151,6 +6657,10 @@ def _render_sandbox_host_html(
         _fireFloatingTrigger(_primaryFloatTrigger);
         return true;
       }}
+      if (_primaryMenuTrigger) {{
+        _fireFloatingTrigger(_primaryMenuTrigger);
+        return true;
+      }}
       if (_primaryHiddenModal) {{
         const isHidden = getComputedStyle(_primaryHiddenModal).display === 'none';
         _primaryHiddenModal.style.display = isHidden ? 'block' : 'none';
@@ -6164,23 +6674,75 @@ def _render_sandbox_host_html(
       return false;
     }}
 
+    const _MOYU_RESERVED_IDS = new Set([
+      'moyu_boot_splash','moyu_script_buttons_bar','moyu_float_helper','moyu_docked_reopen_card',
+      'moyu_select_popover','moyu_dom_tooltip','top-bar','top-settings-holder','extensionsMenu',
+      'extensions_settings','extensions_settings2','qr--bar','nonQRFormItems','send_form',
+      'form_sheld','sheld','chat','right-nav-panel','left-nav-panel','moyu_toast_stack','moyu_hidden_st_inputs'
+    ]);
+
+    function _collectCandidatePluginNodes() {{
+      const nodes = [];
+      const seen = new Set();
+      const pushNode = (el) => {{
+        if (!el || el.nodeType !== 1 || seen.has(el)) return;
+        const id = el.id || '';
+        if (_MOYU_RESERVED_IDS.has(id)) return;
+        if (el.classList.contains('moyu-sandbox-banner') || el.classList.contains('moyu-popup-backdrop')) return;
+        if (el.tagName === 'SCRIPT' || el.tagName === 'STYLE' || el.tagName === 'LINK') return;
+        seen.add(el);
+        nodes.push(el);
+      }};
+      for (const child of Array.from(document.body.children)) {{
+        pushNode(child);
+        // 深度补扫 1~2 层 wrapper 容器，彻底解决 NDE 故事生态等把悬浮球/主面板包在 div wrapper 内部导致漏检黑屏的问题
+        if (child && child.nodeType === 1 && !_MOYU_RESERVED_IDS.has(child.id || '') && child.tagName === 'DIV') {{
+          const ccs = getComputedStyle(child);
+          if (ccs.position !== 'fixed') {{
+            for (const sub of Array.from(child.children)) {{
+              if (!sub || sub.nodeType !== 1) continue;
+              const scs = getComputedStyle(sub);
+              if (scs.position === 'fixed' || scs.display === 'none') {{
+                pushNode(sub);
+              }}
+            }}
+          }}
+        }}
+      }}
+      return nodes;
+    }}
+
+    function _findExtensionMenuTrigger() {{
+      for (const cid of ['extensionsMenu', 'top-bar', 'top-settings-holder']) {{
+        const host = document.getElementById(cid);
+        if (!host || !host.children.length) continue;
+        const clickable = host.querySelector('button, .list-group-item, .menu_button, [role="button"], a, div[id], div[class]');
+        if (clickable) return clickable;
+      }}
+      return null;
+    }}
+
     function inspectFloatingWidgets() {{
       const helper = document.getElementById('moyu_float_helper');
       if (!helper) return;
-      const bodyChildren = Array.from(document.body.children).filter(el => {{
-        if (!el || el.nodeType !== 1) return false;
-        const id = el.id || '';
-        return !['moyu_script_buttons_bar','moyu_float_helper','moyu_docked_reopen_card','moyu_select_popover','moyu_dom_tooltip','top-bar','top-settings-holder','extensionsMenu','extensions_settings','extensions_settings2','qr--bar','nonQRFormItems','send_form','form_sheld','sheld','chat','right-nav-panel','left-nav-panel','moyu_toast_stack','moyu_hidden_st_inputs'].includes(id)
-          && !el.classList.contains('moyu-sandbox-banner')
-          && !el.classList.contains('moyu-popup-backdrop')
-          && el.tagName !== 'SCRIPT' && el.tagName !== 'STYLE' && el.tagName !== 'LINK';
-      }});
+      _autofillSecondLlmDomInputs();
+
+      const bodyChildren = _collectCandidatePluginNodes();
+      if (!_primaryMenuTrigger) {{
+        _primaryMenuTrigger = _findExtensionMenuTrigger();
+      }}
 
       let hasVisibleDockedMainPanel = false;
+      let hasAnySubstantialUi = false;
+
       for (const el of bodyChildren) {{
         const cs = getComputedStyle(el);
-        if (IS_DOCKED_MODE && cs.position === 'fixed' && cs.display !== 'none' && cs.visibility !== 'hidden') {{
-          const dr = el.getBoundingClientRect();
+        const isVis = cs.display !== 'none' && cs.visibility !== 'hidden' && Number(cs.opacity || '1') > 0.05;
+        const dr = el.getBoundingClientRect();
+        if (isVis && (dr.width > 180 && dr.height > 100)) {{
+          hasAnySubstantialUi = true;
+        }}
+        if (IS_DOCKED_MODE && cs.position === 'fixed' && isVis) {{
           if (dr.width > 180 || dr.height > 120) {{
             if (_fitDockedPanelToViewport(el)) {{
               hasVisibleDockedMainPanel = true;
@@ -6191,7 +6753,6 @@ def _render_sandbox_host_html(
         if (_inspectedBodyNodes.has(el)) continue;
         _inspectedBodyNodes.add(el);
         if (cs.position === 'fixed') {{
-          // 约束过宽/过高的浮窗，确保完整落在当前沙盒视口内可滚可点
           el.style.maxWidth = IS_DOCKED_MODE ? '100%' : 'calc(100vw - 16px)';
           el.style.maxHeight = IS_DOCKED_MODE ? '100%' : 'calc(100vh - 16px)';
           const r = el.getBoundingClientRect();
@@ -6199,7 +6760,7 @@ def _render_sandbox_host_html(
             if (!_primaryFloatTrigger || !_lastBallMetaSig) {{
               _primaryFloatTrigger = el;
             }}
-          }} else if (IS_DOCKED_MODE && cs.display !== 'none') {{
+          }} else if (IS_DOCKED_MODE && isVis) {{
             if (_fitDockedPanelToViewport(el)) {{
               hasVisibleDockedMainPanel = true;
               _everSawDockedMainPanel = true;
@@ -6217,9 +6778,31 @@ def _render_sandbox_host_html(
         }}
       }}
 
+      const settingsHasContent = Boolean(
+        document.getElementById('extensions_settings')?.children.length ||
+        document.getElementById('extensions_settings2')?.children.length ||
+        document.getElementById('form_sheld')?.children.length ||
+        document.getElementById('right-nav-panel')?.children.length
+      );
+      if (settingsHasContent || hasVisibleDockedMainPanel || hasAnySubstantialUi) {{
+        _dismissBootSplash(true);
+      }}
+
+      // 一旦主面板已真实展开，才安全隐藏重复悬浮球（绝不在展开前盲目藏球导致黑屏锁死！）
+      if (hasVisibleDockedMainPanel && _primaryFloatTrigger && _primaryFloatTrigger.dataset.moyuLiftedBall !== '1') {{
+        _primaryFloatTrigger.dataset.moyuLiftedBall = '1';
+        _primaryFloatTrigger.style.opacity = '0';
+        _primaryFloatTrigger.style.pointerEvents = 'none';
+      }}
+
       if (hasVisibleDockedMainPanel && _delayedScriptBtnTimer) {{
         clearTimeout(_delayedScriptBtnTimer);
         _delayedScriptBtnTimer = null;
+      }}
+
+      if ((hasVisibleDockedMainPanel || hasAnySubstantialUi) && _autoOpenTimer) {{
+        clearTimeout(_autoOpenTimer);
+        _autoOpenTimer = null;
       }}
 
       if (_primaryFloatTrigger) {{
@@ -6235,52 +6818,50 @@ def _render_sandbox_host_html(
             hasTrigger: true,
           }});
         }}
-        // 聊天室悬浮窗 / 右侧停靠栏模式：自动展开脚本面板并隐去沙盒内重复悬浮球
-        if ((IS_FLOATING_MODE || IS_DOCKED_MODE) && !_autoOpenedFloatPanel) {{
-          _autoOpenedFloatPanel = true;
-          setTimeout(() => {{
+        // 聊天室悬浮窗 / 右侧停靠栏模式：单定时器串行安全尝试自动展开（已看到实质界面则立即停止，绝不把展开的面板点关）
+        if ((IS_FLOATING_MODE || IS_DOCKED_MODE) && !hasVisibleDockedMainPanel && !settingsHasContent && !hasAnySubstantialUi && !_everSawDockedMainPanel && _autoOpenAttempts < 3 && !_autoOpenTimer) {{
+          const attemptNo = _autoOpenAttempts;
+          _autoOpenAttempts += 1;
+          const delayMs = attemptNo === 0 ? 180 : (attemptNo === 1 ? 620 : 1200);
+          _autoOpenTimer = setTimeout(() => {{
+            _autoOpenTimer = null;
+            if (_everSawDockedMainPanel) return;
             _fireFloatingTrigger(_primaryFloatTrigger);
-            if (_primaryFloatTrigger) {{
-              _primaryFloatTrigger.dataset.moyuLiftedBall = '1';
-              _primaryFloatTrigger.style.opacity = '0';
-              _primaryFloatTrigger.style.pointerEvents = 'none';
-            }}
-            if (IS_DOCKED_MODE) {{
-              setTimeout(inspectFloatingWidgets, 180);
-              setTimeout(inspectFloatingWidgets, 520);
-            }}
-          }}, 120);
+            setTimeout(inspectFloatingWidgets, 260);
+          }}, delayMs);
         }}
+      }} else if ((IS_FLOATING_MODE || IS_DOCKED_MODE) && _primaryMenuTrigger && !hasVisibleDockedMainPanel && !settingsHasContent && !hasAnySubstantialUi && !_autoOpenedFloatPanel) {{
+        _autoOpenedFloatPanel = true;
+        setTimeout(() => {{
+          if (_everSawDockedMainPanel) return;
+          _fireFloatingTrigger(_primaryMenuTrigger);
+          setTimeout(inspectFloatingWidgets, 260);
+          setTimeout(inspectFloatingWidgets, 780);
+        }}, 240);
       }} else if ((IS_FLOATING_MODE || IS_DOCKED_MODE) && _primaryHiddenModal && !_autoOpenedFloatPanel) {{
-        const settingsEmptyNow = !document.getElementById('extensions_settings')?.children.length
-          && !document.getElementById('extensions_settings2')?.children.length;
-        if (settingsEmptyNow) {{
+        if (!settingsHasContent) {{
           _autoOpenedFloatPanel = true;
           _primaryHiddenModal.style.display = 'block';
           if (IS_DOCKED_MODE) {{
             if (_fitDockedPanelToViewport(_primaryHiddenModal)) {{
               hasVisibleDockedMainPanel = true;
               _everSawDockedMainPanel = true;
+              _dismissBootSplash(true);
             }}
           }}
         }}
       }} else if (IS_DOCKED_MODE && !hasVisibleDockedMainPanel && !_everSawDockedMainPanel && !_autoClickedScriptStatusBtn && !_delayedScriptBtnTimer) {{
         // 等待脚本自身 $(() => init()) 完成挂载后再判定是否需要代点一次脚本「状态栏」按钮，避免把刚自启动的面板反手关掉
         const statusBtn = _findPreferredScriptStatusButton();
-        const settingsEmptyNow = !document.getElementById('extensions_settings')?.children.length
-          && !document.getElementById('extensions_settings2')?.children.length;
-        if (statusBtn && settingsEmptyNow) {{
+        if (statusBtn && !settingsHasContent) {{
           _delayedScriptBtnTimer = setTimeout(() => {{
             _delayedScriptBtnTimer = null;
             if (_everSawDockedMainPanel) return;
-            const stillNoPanel = !Array.from(document.body.children).some((node) => {{
-              if (!node || node.nodeType !== 1) return false;
-              const nid = node.id || '';
-              if (['moyu_script_buttons_bar','moyu_float_helper','moyu_docked_reopen_card','moyu_select_popover','moyu_dom_tooltip','moyu_toast_stack'].includes(nid)) return false;
+            const stillNoPanel = !_collectCandidatePluginNodes().some((node) => {{
               const ncs = getComputedStyle(node);
-              if (ncs.position !== 'fixed' || ncs.display === 'none' || ncs.visibility === 'hidden') return false;
+              if (ncs.display === 'none' || ncs.visibility === 'hidden') return false;
               const nr = node.getBoundingClientRect();
-              return nr.width > 180 || nr.height > 120;
+              return nr.width > 180 && nr.height > 120;
             }});
             const stillEmptySettings = !document.getElementById('extensions_settings')?.children.length
               && !document.getElementById('extensions_settings2')?.children.length;
@@ -6290,22 +6871,21 @@ def _render_sandbox_host_html(
               setTimeout(inspectFloatingWidgets, 220);
               setTimeout(inspectFloatingWidgets, 650);
             }}
-          }}, 950);
+          }}, 750);
         }}
       }}
 
-      const settingsEmpty = !document.getElementById('extensions_settings')?.children.length
-        && !document.getElementById('extensions_settings2')?.children.length;
+      const settingsEmpty = !settingsHasContent;
       const reopenCard = document.getElementById('moyu_docked_reopen_card');
       if (IS_DOCKED_MODE && reopenCard) {{
-        const canReopen = Boolean(_findPreferredScriptStatusButton() || _primaryFloatTrigger || _primaryHiddenModal);
+        const canReopen = Boolean(_findPreferredScriptStatusButton() || _primaryFloatTrigger || _primaryMenuTrigger || _primaryHiddenModal);
         if (_everSawDockedMainPanel && !hasVisibleDockedMainPanel && settingsEmpty && canReopen) {{
           reopenCard.style.display = 'block';
-        }} else {{
+        }} else if (hasVisibleDockedMainPanel || !settingsEmpty || hasAnySubstantialUi) {{
           reopenCard.style.display = 'none';
         }}
       }}
-      if (settingsEmpty && (_primaryFloatTrigger || _primaryHiddenModal) && !helper.dataset.mounted) {{
+      if (settingsEmpty && (_primaryFloatTrigger || _primaryMenuTrigger || _primaryHiddenModal) && !helper.dataset.mounted) {{
         helper.dataset.mounted = '1';
         const tip = document.createElement('span');
         tip.textContent = IS_FLOATING_MODE ? '悬浮球已同步至聊天窗：' : '已识别脚本自带浮窗控件：';
@@ -6355,9 +6935,9 @@ def _render_sandbox_host_html(
         document.querySelectorAll('[data-moyu-docked-panel="1"]').forEach((node) => _fitDockedPanelToViewport(node));
       }});
     }}
-    for (const cid of ['extensions_settings', 'extensions_settings2']) {{
+    for (const cid of ['extensions_settings', 'extensions_settings2', 'extensionsMenu', 'top-bar', 'top-settings-holder']) {{
       const el = document.getElementById(cid);
-      if (el) _mo.observe(el, {{ childList: true, subtree: false }});
+      if (el) _mo.observe(el, {{ childList: true, subtree: true }});
     }}
 
     window.addEventListener('error', (ev) => {{
@@ -6909,6 +7489,33 @@ def _render_sandbox_host_html(
           _refreshAcuTablesFromServer(true).catch(() => {{}});
           return;
         }}
+        if (data.type === 'task_hall_apply') {{
+          const title = String(data.title || '任务大厅规则').trim();
+          const content = String(data.content || '').trim();
+          if (content) {{
+            window.__MOYU_LAST_TASK_HALL_ITEM__ = {{ title, content, category: String(data.category || ''), kind: String(data.kind || 'rule') }};
+            try {{ window.localStorage.setItem('moyu_task_hall_draft', content); }} catch (_) {{}}
+            let filled = false;
+            try {{
+              const textareas = Array.from(document.querySelectorAll('textarea'));
+              const preferred = textareas.find((ta) => {{
+                const ph = (ta.placeholder || '').toLowerCase();
+                const cs = getComputedStyle(ta);
+                return cs.display !== 'none' && cs.visibility !== 'hidden' && (ph.includes('补充') || ph.includes('任务') || ph.includes('要求') || ph.includes('brief') || ta.className.includes('brief'));
+              }}) || textareas.find((ta) => {{
+                const cs = getComputedStyle(ta);
+                return cs.display !== 'none' && cs.visibility !== 'hidden' && ta.offsetHeight >= 48;
+              }});
+              if (preferred) {{
+                _setDomInputValue(preferred, content);
+                preferred.focus();
+                filled = true;
+              }}
+            }} catch (_) {{}}
+            showToast(filled ? ('已将《' + title + '》自动填入任务输入框') : ('已接收《' + title + '》，打开任务输入框即可粘贴或自动填入'), 'success');
+          }}
+          return;
+        }}
         if (data.type === 'refresh_context' || data.type === 'chat_updated' || data.type === 'preset_changed') {{
           window.MoyuPluginBridge.refreshContext().then(() => {{
             if (data.type === 'chat_updated') {{
@@ -6977,7 +7584,32 @@ def _render_sandbox_host_html(
     window.addEventListener('load', () => {{
       eventSource.emit(event_types.SETTINGS_LOADED, extension_settings);
       eventSource.emit(event_types.APP_READY);
-      setTimeout(inspectFloatingWidgets, 260);
+      setTimeout(() => {{ inspectFloatingWidgets(); _autofillSecondLlmDomInputs(); }}, 160);
+      setTimeout(() => {{ inspectFloatingWidgets(); _autofillSecondLlmDomInputs(); }}, 650);
+      // 最多 3.5 秒保底撤出骨架屏：绝不让用户干瞪黑屏，若仍无可见面板则自动弹出操作卡片
+      setTimeout(() => {{
+        inspectFloatingWidgets();
+        if (!_bootSplashHidden) {{
+          _dismissBootSplash(false);
+          const reopenCard = document.getElementById('moyu_docked_reopen_card');
+          const hasAnyDom = Boolean(
+            _everSawDockedMainPanel ||
+            document.getElementById('extensions_settings')?.children.length ||
+            document.getElementById('extensions_settings2')?.children.length ||
+            _collectCandidatePluginNodes().some((n) => {{
+              const r = n.getBoundingClientRect();
+              return r.width > 160 && r.height > 90;
+            }})
+          );
+          if (IS_DOCKED_MODE && reopenCard && !hasAnyDom) {{
+            const tEl = document.getElementById('moyu_reopen_title');
+            const dEl = document.getElementById('moyu_reopen_desc');
+            if (tEl) tEl.textContent = (INITIAL.pluginName || '插件') + ' 已加载就绪';
+            if (dEl) dEl.textContent = '该插件未自动弹出独立面板，可点击下方按钮尝试展开或放大弹窗查看';
+            reopenCard.style.display = 'block';
+          }}
+        }}
+      }}, 3500);
       setTimeout(() => flushMergedSettingsAndDirectives('init_sync', '已自动同步扩展初始配置'), 750);
       setTimeout(() => flushMergedSettingsAndDirectives('init_sync', '已自动同步扩展初始配置'), 2200);
     }});
@@ -7225,7 +7857,9 @@ export const world_info_position = { before: 0, after: 1, ANTop: 2, ANBottom: 3,
 export const loadWorldInfo = async (name) => {
   const target = String(name || selected_world_info[0] || world_names[0] || '').trim();
   if (!target) return { entries: {} };
-  const r = await fetch('./worldbooks/by-name?name=' + encodeURIComponent(target));
+  const charId = String(window.__MOYU_ST_RUNTIME__?.INITIAL?.characterId || '');
+  const charPart = charId ? ('&characterId=' + encodeURIComponent(charId)) : '';
+  const r = await fetch('./worldbooks/by-name?name=' + encodeURIComponent(target) + charPart);
   if (!r.ok) return { entries: {} };
   const d = await r.json().catch(() => ({}));
   return { entries: d?.stEntries || {} };
@@ -7683,23 +8317,36 @@ def sandbox_list_worldbooks(
                         bound_ids.add(str(b["worldbookId"]))
             except Exception:
                 pass
-    return {
-        "worldbooks": [
+    items_out = [
+        {
+            "id": wb.id,
+            "name": wb.title,
+            "isOwner": wb.creator_id == user.id,
+            "bound": wb.id in bound_ids,
+        }
+        for wb in wbs
+    ]
+    native_bundle = load_session_native_memory_bundle(db, user, character_id=characterId.strip())
+    if native_bundle.get("hasData") and native_bundle.get("worldbookName"):
+        items_out.append(
             {
-                "id": wb.id,
-                "name": wb.title,
-                "isOwner": wb.creator_id == user.id,
-                "bound": wb.id in bound_ids,
+                "id": f"moyu_native_memory_{native_bundle.get('characterId') or 'active'}",
+                "name": native_bundle["worldbookName"],
+                "isOwner": True,
+                "bound": True,
+                "readOnly": True,
+                "isVirtualMemoryVault": True,
+                "entryCount": int(native_bundle.get("totalEntries") or 0),
             }
-            for wb in wbs
-        ]
-    }
+        )
+    return {"worldbooks": items_out}
 
 
 @router.get("/sandbox/{plugin_id}/worldbooks/by-name")
 def sandbox_get_worldbook_by_name(
     plugin_id: str,
     name: str = Query(min_length=1, max_length=160),
+    characterId: str = Query(default=""),
     stoken: Optional[str] = Query(default=None),
     x_plugin_sandbox_token: Optional[str] = Header(default=None, alias="X-Plugin-Sandbox-Token"),
     moyu_plg_stoken: Optional[str] = Cookie(default=None, alias=_SANDBOX_COOKIE_NAME),
@@ -7713,6 +8360,23 @@ def sandbox_get_worldbook_by_name(
         stoken_cookie=moyu_plg_stoken,
     )
     target = name.strip()
+    if is_native_memory_worldbook_name(target):
+        bundle = load_session_native_memory_bundle(
+            db,
+            user,
+            character_id=characterId.strip(),
+            virtual_wb_name_hint=target,
+        )
+        th_entries, st_entries = build_native_memory_virtual_worldbook(bundle)
+        return {
+            "id": f"moyu_native_memory_{bundle.get('characterId') or 'active'}",
+            "name": bundle.get("worldbookName") or target,
+            "readOnly": True,
+            "isVirtualMemoryVault": True,
+            "totalMemoryEntries": int(bundle.get("totalEntries") or 0),
+            "entries": th_entries,
+            "stEntries": st_entries,
+        }
     wbs = _list_accessible_user_worldbooks(db, user)
     found = next((w for w in wbs if w.title.strip() == target), None)
     if found is None:
@@ -7745,6 +8409,18 @@ def sandbox_put_worldbook_by_name(
         stoken_cookie=moyu_plg_stoken,
     )
     target_name = req.name.strip()[:160]
+    if is_native_memory_worldbook_name(target_name):
+        # 虚拟原生记忆库为实时镜像视图，拒绝覆盖并温和返回最新内容
+        bundle = load_session_native_memory_bundle(db, user, virtual_wb_name_hint=target_name)
+        th_entries, st_entries = build_native_memory_virtual_worldbook(bundle)
+        return {
+            "ok": True,
+            "readOnly": True,
+            "id": f"moyu_native_memory_{bundle.get('characterId') or 'active'}",
+            "name": bundle.get("worldbookName") or target_name,
+            "entries": th_entries,
+            "stEntries": st_entries,
+        }
     internal_entries = _sandbox_worldbook_entries_to_internal(req.entries, req.stEntries)
     wbs = _list_accessible_user_worldbooks(db, user)
     owned_match = next(
@@ -7956,12 +8632,36 @@ def sandbox_get_acu_tables(
         return {"ok": True, "tables": {"mate": {"type": "chatSheets", "version": 2}}}
     cfg = normalize_memory_db_config(getattr(sess, "memory_db_json", "{}"))
     tables = get_effective_session_acu_sheets(cfg)
+    native_bundle = load_session_native_memory_bundle(db, user, character_id=characterId.strip())
+    augmented = augment_acu_tables_with_native_memory(tables, native_bundle)
     return {
         "ok": True,
-        "tables": tables,
+        "tables": augmented,
         "templateName": cfg.get("acuTemplateName") or "",
         "ddlStatus": validate_acu_sheets_ddl(tables),
+        "nativeMemoryCount": int(native_bundle.get("totalEntries") or 0),
     }
+
+
+@router.get("/sandbox/{plugin_id}/memory-vault")
+def sandbox_get_native_memory_vault(
+    plugin_id: str,
+    characterId: str = Query(default=""),
+    stoken: Optional[str] = Query(default=None),
+    x_plugin_sandbox_token: Optional[str] = Header(default=None, alias="X-Plugin-Sandbox-Token"),
+    moyu_plg_stoken: Optional[str] = Cookie(default=None, alias=_SANDBOX_COOKIE_NAME),
+    db: Session = Depends(get_db),
+):
+    """允许沙盒内任意插件通过原生 API 完整读取当前会话的全部结构化记忆（剧情纪要、写作约定、大总结与多维表）。"""
+    _plugin, user, _ = _require_sandbox_plugin(
+        db,
+        plugin_id,
+        stoken_query=stoken,
+        stoken_header=x_plugin_sandbox_token,
+        stoken_cookie=moyu_plg_stoken,
+    )
+    bundle = load_session_native_memory_bundle(db, user, character_id=characterId.strip())
+    return {"ok": True, **bundle}
 
 
 @router.post("/sandbox/{plugin_id}/acu/row")
@@ -7981,6 +8681,8 @@ def sandbox_mutate_acu_row(
         stoken_header=x_plugin_sandbox_token,
         stoken_cookie=moyu_plg_stoken,
     )
+    if req.tableName.strip() in VIRTUAL_ACU_TABLE_NAMES:
+        return {"ok": False, "rowIndex": -1, "error": "墨屿原生记忆库虚拟同步表为只读视图，请在原生记忆工坊中编辑。"}
     sess = db.scalar(
         select(ChatSession).where(
             ChatSession.user_id == user.id,
@@ -8148,8 +8850,9 @@ async def sandbox_generate_raw(
             sampling["assistant_prefill"] = str(req.prefill).strip()
 
         user_id = user.id
+        use_plan_id = conn_channel in ("chatgpt_plan", "gemini_plan")
         user_snapshot = SimpleNamespace(
-            id=user.id,
+            id=user.id if use_plan_id else "",
             custom_llm_base_url=getattr(user, "custom_llm_base_url", "") or "",
             custom_llm_api_key=getattr(user, "custom_llm_api_key", "") or "",
             custom_llm_model=getattr(user, "custom_llm_model", "") or "",
@@ -8168,6 +8871,13 @@ async def sandbox_generate_raw(
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=402, detail=str(exc))
+
+    def _release_raw_hold_sync() -> None:
+        if not held:
+            return
+        with SessionLocal() as rel_db:
+            release_hold(rel_db, user_id, request_id, record=True)
+            rel_db.commit()
 
     usage_out: Dict[str, Any] = {}
     chunks: List[str] = []
@@ -8194,76 +8904,242 @@ async def sandbox_generate_raw(
         return any(k in low for k in ("429", "502", "503", "529", "overloaded", "at capacity"))
 
     active_target = model_snapshot
+    settled = False
     try:
         try:
-            await _run_upstream(active_target)
-        except Exception as first_exc:
-            if not chunks and active_target is not None and active_target.has_fallback:
-                usage_out.clear()
-                active_target = active_target.to_fallback_snapshot()
+            try:
                 await _run_upstream(active_target)
-            elif not chunks and _is_transient_upstream_err(first_exc):
-                usage_out.clear()
-                await asyncio.sleep(0.8)
-                await _run_upstream(active_target)
-            else:
-                raise
-    except Exception as exc:
-        if held:
-            def _release_on_err() -> None:
-                with SessionLocal() as rel_db:
-                    release_hold(rel_db, user_id, request_id, record=True)
-                    rel_db.commit()
-            await asyncio.to_thread(_release_on_err)
-        err_text = _format_sandbox_llm_error(exc)
-        def _log_err() -> None:
-            with SessionLocal() as log_db:
-                plg = log_db.get(UserPlugin, plugin_id)
+            except Exception as first_exc:
+                if not chunks and active_target is not None and active_target.has_fallback:
+                    usage_out.clear()
+                    active_target = active_target.to_fallback_snapshot()
+                    await _run_upstream(active_target)
+                elif not chunks and _is_transient_upstream_err(first_exc):
+                    usage_out.clear()
+                    await asyncio.sleep(0.8)
+                    await _run_upstream(active_target)
+                else:
+                    raise
+        except Exception as exc:
+            err_text = _format_sandbox_llm_error(exc)
+
+            def _log_err() -> None:
+                with SessionLocal() as log_db:
+                    plg = log_db.get(UserPlugin, plugin_id)
+                    if plg is not None:
+                        plg.logs_json = append_plugin_log_entry(
+                            plg.logs_json,
+                            level="error",
+                            stage="generate_raw",
+                            message=f"沙盒酒馆主连接调用失败（{model_label}）：{err_text[:240]}",
+                        )
+                        log_db.commit()
+
+            await asyncio.to_thread(_log_err)
+            raise HTTPException(status_code=502, detail=f"酒馆主连接调用失败：{err_text[:300]}")
+
+        raw_text = "".join(chunks)
+        if usage_out.get("is_demo"):
+            raise HTTPException(
+                status_code=400,
+                detail="当前酒馆主连接尚未配置真实 API Key，无法执行插件主连接生成。",
+            )
+
+        if not raw_text.strip():
+            raise HTTPException(
+                status_code=502,
+                detail="酒馆主连接返回了空内容（可能是模型触发过滤或上游超时），请重试或切换模型。",
+            )
+
+        final_content = _strip_thinking_tags(raw_text) if req.stripThinking else raw_text
+
+        def _settle_and_log() -> Optional[Dict[str, Any]]:
+            billing_info: Optional[Dict[str, Any]] = None
+            with SessionLocal.begin() as settle_db:
+                if active_target is not None:
+                    fresh_user = settle_db.get(User, user_id)
+                    if fresh_user is not None:
+                        billing_info = generation_hub.charge_official_usage(
+                            request_id=request_id,
+                            held=held,
+                            db=settle_db,
+                            user=fresh_user,
+                            official_model=active_target,
+                            prompt_messages=prompt_messages,
+                            raw_completion=raw_text,
+                            usage_out=usage_out,
+                            commit=False,
+                        )
+                plg = settle_db.get(UserPlugin, plugin_id)
                 if plg is not None:
                     plg.logs_json = append_plugin_log_entry(
                         plg.logs_json,
-                        level="error",
+                        level="info",
                         stage="generate_raw",
-                        message=f"沙盒酒馆主连接调用失败（{model_label}）：{err_text[:240]}",
+                        message=f"沙盒通过酒馆主连接（{model_label}）生成成功，输出 {len(final_content)} 字",
                     )
-                    log_db.commit()
-        await asyncio.to_thread(_log_err)
-        raise HTTPException(status_code=502, detail=f"酒馆主连接调用失败：{err_text[:300]}")
+            return billing_info
 
-    raw_text = "".join(chunks)
-    if usage_out.get("is_demo"):
-        if held:
-            def _release_demo() -> None:
-                with SessionLocal() as rel_db:
-                    release_hold(rel_db, user_id, request_id, record=True)
-                    rel_db.commit()
-            await asyncio.to_thread(_release_demo)
-        raise HTTPException(
-            status_code=400,
-            detail="当前酒馆主连接尚未配置真实 API Key，无法执行插件主连接生成。",
+        billing_info = await asyncio.to_thread(_settle_and_log)
+        settled = True
+        return {
+            "ok": True,
+            "content": final_content,
+            "rawContent": raw_text,
+            "model": model_label,
+            "channel": conn_channel,
+            "usage": usage_out,
+            "billing": billing_info,
+        }
+    finally:
+        if held and not settled:
+            try:
+                await asyncio.shield(asyncio.to_thread(_release_raw_hold_sync))
+            except Exception:
+                pass
+
+
+def _require_sandbox_llm_plugin(
+    db: Session,
+    plugin_id: str,
+    *,
+    authorization: Optional[str],
+    x_api_key: Optional[str],
+    stoken_query: Optional[str],
+    stoken_header: Optional[str],
+    stoken_cookie: Optional[str],
+) -> tuple[UserPlugin, User, str]:
+    auth_token = extract_sandbox_token_from_auth(authorization, x_api_key)
+    return _require_sandbox_plugin(
+        db,
+        plugin_id,
+        stoken_query=stoken_query or auth_token,
+        stoken_header=stoken_header,
+        stoken_cookie=stoken_cookie,
+    )
+
+
+@router.get("/sandbox/{plugin_id}/llm/v1/models")
+@router.get("/sandbox/{plugin_id}/llm/models")
+def sandbox_openai_list_models(
+    plugin_id: str,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    x_api_key: Optional[str] = Header(default=None, alias="x-api-key"),
+    stoken: Optional[str] = Query(default=None),
+    x_plugin_sandbox_token: Optional[str] = Header(default=None, alias="X-Plugin-Sandbox-Token"),
+    moyu_plg_stoken: Optional[str] = Cookie(default=None, alias=_SANDBOX_COOKIE_NAME),
+    db: Session = Depends(get_db),
+):
+    """标准 OpenAI 兼容 `/v1/models` 代理端点：供 Aphrodite 等插件「第二 LLM 接口」一键获取酒馆可用模型列表。"""
+    _, user, _ = _require_sandbox_llm_plugin(
+        db,
+        plugin_id,
+        authorization=authorization,
+        x_api_key=x_api_key,
+        stoken_query=stoken,
+        stoken_header=x_plugin_sandbox_token,
+        stoken_cookie=moyu_plg_stoken,
+    )
+    default_model, models = list_sandbox_available_llm_models(db, user)
+    return {
+        "object": "list",
+        "default_model": default_model,
+        "data": models,
+    }
+
+
+@router.post("/sandbox/{plugin_id}/llm/v1/chat/completions")
+@router.post("/sandbox/{plugin_id}/llm/chat/completions")
+async def sandbox_openai_chat_completions(
+    plugin_id: str,
+    req: SandboxOpenAIChatRequest,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    x_api_key: Optional[str] = Header(default=None, alias="x-api-key"),
+    stoken: Optional[str] = Query(default=None),
+    x_plugin_sandbox_token: Optional[str] = Header(default=None, alias="X-Plugin-Sandbox-Token"),
+    moyu_plg_stoken: Optional[str] = Cookie(default=None, alias=_SANDBOX_COOKIE_NAME),
+):
+    """标准 OpenAI 兼容 `/v1/chat/completions` 代理端点（支持流式 SSE 与非流式 JSON），
+    让所有插件「第二 LLM 接口」直接复用酒馆已有连接（官方计费模型/自定义接口/填表辅助模型/订阅计划），零密钥泄露。
+    """
+    prompt_messages: List[Dict[str, str]] = []
+    for item in req.messages or []:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "user").strip().lower()
+        if role not in ("system", "user", "assistant"):
+            role = "system" if role == "developer" else "user"
+        content = _coerce_message_content(item.get("content")).strip()
+        if content:
+            prompt_messages.append({"role": role, "content": content})
+    if not prompt_messages:
+        raise HTTPException(status_code=400, detail="messages 不能为空")
+
+    with SessionLocal() as db:
+        plugin, user, _ = _require_sandbox_llm_plugin(
+            db,
+            plugin_id,
+            authorization=authorization,
+            x_api_key=x_api_key,
+            stoken_query=stoken,
+            stoken_header=x_plugin_sandbox_token,
+            stoken_cookie=moyu_plg_stoken,
         )
-
-    if not raw_text.strip():
-        if held:
-            def _release_empty() -> None:
-                with SessionLocal() as rel_db:
-                    release_hold(rel_db, user_id, request_id, record=True)
-                    rel_db.commit()
-            await asyncio.to_thread(_release_empty)
-        raise HTTPException(
-            status_code=502,
-            detail="酒馆主连接返回了空内容（可能是模型触发过滤或上游超时），请重试或切换模型。",
+        conn_channel, model_label, user_snapshot, model_snapshot = resolve_sandbox_llm_target(
+            db,
+            user,
+            requested_model=str(req.model or "").strip(),
         )
+        if conn_channel == "none" or user_snapshot is None:
+            raise HTTPException(
+                status_code=400,
+                detail="当前酒馆尚未配置可用的云端模型或 API Key，请先在酒馆「模型与语音」中配置自定义接口或启用官方模型。",
+            )
+        temperature_parsed = _coerce_opt_float(req.temperature)
+        temperature = max(0.0, min(2.0, temperature_parsed if temperature_parsed is not None else 0.9))
+        max_tokens_parsed = (
+            _coerce_opt_int(req.max_tokens)
+            or _coerce_opt_int(req.max_completion_tokens)
+            or 2048
+        )
+        max_tokens = max(32, min(65536, max_tokens_parsed))
+        sampling: Dict[str, Any] = {"max_tokens": max_tokens}
+        top_p_parsed = _coerce_opt_float(req.top_p)
+        if top_p_parsed is not None and 0.0 < top_p_parsed < 1.0:
+            sampling["top_p"] = top_p_parsed
 
-    final_content = _strip_thinking_tags(raw_text) if req.stripThinking else raw_text
+        user_id = user.id
+        request_id = f"plgllm_{uuid.uuid4().hex[:16]}"
+        held = False
+        if model_snapshot is not None:
+            try:
+                held = reserve(
+                    db,
+                    user_id,
+                    request_id,
+                    model_snapshot,
+                    prompt_messages,
+                    max_tokens,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=402, detail=str(exc))
 
-    def _settle_and_log() -> Optional[Dict[str, Any]]:
-        billing_info: Optional[Dict[str, Any]] = None
+    created_ts = int(datetime.now(timezone.utc).timestamp())
+    completion_id = f"chatcmpl-{uuid.uuid4().hex[:18]}"
+
+    def _release_hold_sync() -> None:
+        if not held:
+            return
+        with SessionLocal() as rel_db:
+            release_hold(rel_db, user_id, request_id, record=True)
+            rel_db.commit()
+
+    def _settle_sync(active_target: Optional[OfficialModelSnapshot], raw_text: str, usage_out: Dict[str, Any]) -> None:
         with SessionLocal.begin() as settle_db:
             if active_target is not None:
                 fresh_user = settle_db.get(User, user_id)
                 if fresh_user is not None:
-                    billing_info = generation_hub.charge_official_usage(
+                    generation_hub.charge_official_usage(
                         request_id=request_id,
                         held=held,
                         db=settle_db,
@@ -8279,21 +9155,161 @@ async def sandbox_generate_raw(
                 plg.logs_json = append_plugin_log_entry(
                     plg.logs_json,
                     level="info",
-                    stage="generate_raw",
-                    message=f"沙盒通过酒馆主连接（{model_label}）生成成功，输出 {len(final_content)} 字",
+                    stage="second_llm",
+                    message=f"第二模型代理（{model_label}）生成成功，输出 {len(raw_text)} 字",
                 )
-        return billing_info
 
-    billing_info = await asyncio.to_thread(_settle_and_log)
-    return {
-        "ok": True,
-        "content": final_content,
-        "rawContent": raw_text,
-        "model": model_label,
-        "channel": conn_channel,
-        "usage": usage_out,
-        "billing": billing_info,
-    }
+    if req.stream:
+        async def _sse_generator():
+            usage_out: Dict[str, Any] = {}
+            chunks: List[str] = []
+            active_target = model_snapshot
+            settled = False
+
+            async def _stream_once(target_snap: Optional[OfficialModelSnapshot]):
+                async with asyncio.timeout(120.0):
+                    async for delta in stream_llm_completion(
+                        messages=prompt_messages,
+                        temperature=temperature,
+                        sampling=sampling,
+                        user=user_snapshot,
+                        official_model=target_snap,
+                        usage_out=usage_out,
+                    ):
+                        if usage_out.get("is_demo"):
+                            return
+                        if not delta:
+                            continue
+                        chunks.append(delta)
+                        frame = {
+                            "id": completion_id,
+                            "object": "chat.completion.chunk",
+                            "created": created_ts,
+                            "model": model_label,
+                            "choices": [
+                                {
+                                    "index": 0,
+                                    "delta": {"content": delta},
+                                    "finish_reason": None,
+                                }
+                            ],
+                        }
+                        yield f"data: {json.dumps(frame, ensure_ascii=False)}\n\n"
+
+            try:
+                try:
+                    async for sse_line in _stream_once(active_target):
+                        yield sse_line
+                except Exception:
+                    if not chunks and active_target is not None and active_target.has_fallback:
+                        usage_out.clear()
+                        active_target = active_target.to_fallback_snapshot()
+                        async for sse_line in _stream_once(active_target):
+                            yield sse_line
+                    else:
+                        raise
+                raw_text = "".join(chunks)
+                if usage_out.get("is_demo"):
+                    err_frame = {"error": {"message": "当前酒馆尚未配置真实 API Key，无法执行第二模型请求。"}}
+                    yield f"data: {json.dumps(err_frame, ensure_ascii=False)}\n\n"
+                    yield "data: [DONE]\n\n"
+                    return
+                if raw_text.strip():
+                    await asyncio.to_thread(_settle_sync, active_target, raw_text, usage_out)
+                    settled = True
+                end_frame = {
+                    "id": completion_id,
+                    "object": "chat.completion.chunk",
+                    "created": created_ts,
+                    "model": model_label,
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                }
+                yield f"data: {json.dumps(end_frame, ensure_ascii=False)}\n\n"
+                yield "data: [DONE]\n\n"
+            except Exception as exc:
+                err_frame = {"error": {"message": _format_sandbox_llm_error(exc)}}
+                yield f"data: {json.dumps(err_frame, ensure_ascii=False)}\n\n"
+                yield "data: [DONE]\n\n"
+            finally:
+                if held and not settled:
+                    try:
+                        await asyncio.shield(asyncio.to_thread(_release_hold_sync))
+                    except Exception:
+                        pass
+
+        return StreamingResponse(
+            _sse_generator(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    # 非流式标准 OpenAI JSON 响应
+    usage_out: Dict[str, Any] = {}
+    chunks: List[str] = []
+    active_target = model_snapshot
+    settled = False
+    try:
+        async def _collect_once(target_snap: Optional[OfficialModelSnapshot]) -> None:
+            async with asyncio.timeout(120.0):
+                async for delta in stream_llm_completion(
+                    messages=prompt_messages,
+                    temperature=temperature,
+                    sampling=sampling,
+                    user=user_snapshot,
+                    official_model=target_snap,
+                    usage_out=usage_out,
+                ):
+                    if delta:
+                        chunks.append(delta)
+
+        try:
+            try:
+                await _collect_once(active_target)
+            except Exception:
+                if not chunks and active_target is not None and active_target.has_fallback:
+                    usage_out.clear()
+                    active_target = active_target.to_fallback_snapshot()
+                    await _collect_once(active_target)
+                else:
+                    raise
+        except Exception as exc:
+            err_text = _format_sandbox_llm_error(exc)
+            raise HTTPException(status_code=502, detail=f"酒馆第二模型连接调用失败：{err_text[:280]}")
+
+        raw_text = "".join(chunks)
+        if usage_out.get("is_demo"):
+            raise HTTPException(status_code=400, detail="当前酒馆尚未配置真实 API Key，无法执行第二模型请求。")
+        if not raw_text.strip():
+            raise HTTPException(status_code=502, detail="酒馆第二模型返回了空内容，请重试或切换模型。")
+
+        await asyncio.to_thread(_settle_sync, active_target, raw_text, usage_out)
+        settled = True
+        prompt_toks = int(usage_out.get("prompt_tokens") or estimate_messages_tokens(prompt_messages))
+        comp_toks = int(usage_out.get("completion_tokens") or max(1, len(raw_text) // 2))
+        return {
+            "id": completion_id,
+            "object": "chat.completion",
+            "created": created_ts,
+            "model": model_label,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": raw_text},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": prompt_toks,
+                "completion_tokens": comp_toks,
+                "total_tokens": prompt_toks + comp_toks,
+            },
+        }
+    finally:
+        if held and not settled:
+            try:
+                await asyncio.shield(asyncio.to_thread(_release_hold_sync))
+            except Exception:
+                pass
 
 
 @router.get("/sandbox/{plugin_id}/host.html")
@@ -8408,7 +9424,7 @@ def serve_sandbox_scripts_and_assets(
         if if_none_match and if_none_match.strip() == etag:
             return Response(
                 status_code=304,
-                headers={"ETag": etag, "Cache-Control": "private, max-age=120, must-revalidate"},
+                headers={"ETag": etag, "Cache-Control": "private, max-age=1800, stale-while-revalidate=600"},
             )
         mime, _ = mimetypes.guess_type(str(target))
         raw_bytes = target.read_bytes()
@@ -8459,7 +9475,7 @@ def serve_sandbox_scripts_and_assets(
         return Response(
             content=raw_bytes,
             media_type=mime,
-            headers={"ETag": etag, "Cache-Control": "private, max-age=120, must-revalidate"},
+            headers={"ETag": etag, "Cache-Control": "private, max-age=1800, stale-while-revalidate=600"},
         )
 
     # 2. SillyTavern 核心兼容虚拟 ES 模块（全面补齐 extensionTypes / preset-manager / world-info / i18n / variables 等）

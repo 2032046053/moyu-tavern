@@ -290,36 +290,66 @@ double? _parseFraction(dynamic val) {
   return null;
 }
 
-final RegExp _completeStatusBlockRe =
-    RegExp(r'<status\b[^>]*>[\s\S]*?</status>', caseSensitive: false);
-final RegExp _partialStatusTailRe =
-    RegExp(r'<status\b[\s\S]*$', caseSensitive: false);
-final RegExp _completeImgPromptBlockRe =
-    RegExp(r'<img_prompt\b[^>]*>[\s\S]*?</img_prompt>', caseSensitive: false);
-final RegExp _partialImgPromptTailRe =
-    RegExp(r'<img_prompt\b[\s\S]*$', caseSensitive: false);
-final RegExp _partialChoiceTailRe = RegExp(
-  r'<(?:moyu_choices|options|option_box|option_list|choices|choice_box|branches|next_options|next_actions|suggestions|quick_replies|选项|剧情选项|行动选项|分支选项|推荐选项|小此选项)(?=[\s/>]|$)[\s\S]*$',
+final RegExp _completeStatusBlockRe = RegExp(
+  r'<status(?=[\s/>]|$)[^>]*>[\s\S]*?</status\s*>',
+  caseSensitive: false,
+);
+final RegExp _partialStatusTailRe = RegExp(
+  r'<status(?=[\s/>]|$)[\s\S]*$',
+  caseSensitive: false,
+);
+final RegExp _completeImgPromptBlockRe = RegExp(
+  r'<img_prompt(?=[\s/>]|$)[^>]*>[\s\S]*?</img_prompt\s*>',
+  caseSensitive: false,
+);
+final RegExp _partialImgPromptTailRe = RegExp(
+  r'<img_prompt(?=[\s/>]|$)[\s\S]*$',
+  caseSensitive: false,
+);
+final RegExp _choiceOpenTagRe = RegExp(
+  r'<(moyu_choices|options|option_box|option_list|choices|choice_box|branches|next_options|next_actions|suggestions|quick_replies|选项|剧情选项|行动选项|分支选项|推荐选项|小此选项)(?=[\s/>]|$)[^>]*>',
   caseSensitive: false,
 );
 
-/// 流式预览阶段剥离已闭合或尾部尚未闭合的 `<status>` / `<img_prompt>` / 未闭合选项标签，避免原始协议块闪烁进正文
+final RegExp _completeBackendMetaBlockRe = RegExp(
+  r'(?:\\n|\r?\n)*<(?:current_event(?=[\s/>]|$)[^>]*>[\s\S]*?</current_event\s*>|progress(?![^>]*\b(?:value|max)\s*=)(?=[\s/>]|$)[^>]*>[\s\S]*?</progress\s*>)(?:\\n)*',
+  caseSensitive: false,
+);
+final RegExp _partialBackendMetaTailRe = RegExp(
+  r'(?:\\n)*\s*<(?:current_event(?=[\s/>]|$)|progress(?![^>]*\b(?:value|max)\s*=)(?=[\s/>]|$))[\s\S]*$',
+  caseSensitive: false,
+);
+final RegExp _leadingEscapedNewlinesRe = RegExp(r'^(?:\s*\\n)+\s*');
+final RegExp _incompleteOpenTagPrefixRe = RegExp(r'^<[a-zA-Z_]*$');
+
+/// 流式预览阶段剥离已闭合或尾部尚未闭合的 `<status>` / `<img_prompt>` / `<current_event>` / `<progress>` / 未闭合选项标签，避免原始协议块闪烁进正文
 String stripPartialLocalStatusForDisplay(String raw) {
-  if (!raw.contains('<')) return raw;
+  if (!raw.contains('<') && !raw.trimLeft().startsWith(r'\n')) return raw;
   var out = raw.replaceAll(_completeStatusBlockRe, '');
   out = out.replaceAll(_partialStatusTailRe, '');
   out = out.replaceAll(_completeImgPromptBlockRe, '');
   out = out.replaceAll(_partialImgPromptTailRe, '');
-  // 仅剥离尾部尚未闭合的选项标签（已闭合的留给 PresetChoiceParser 解析）
-  final tailMatch = _partialChoiceTailRe.firstMatch(out);
-  if (tailMatch != null) {
-    final seg = tailMatch.group(0) ?? '';
-    final tagMatch = RegExp(r'^<([^\s/>]+)').firstMatch(seg);
-    final tagName = tagMatch?.group(1) ?? '';
-    if (tagName.isNotEmpty &&
-        !RegExp('</${RegExp.escape(tagName)}\\s*>', caseSensitive: false)
-            .hasMatch(seg)) {
-      out = out.substring(0, tailMatch.start);
+  out = out.replaceAll(_completeBackendMetaBlockRe, '');
+  out = out.replaceAll(_partialBackendMetaTailRe, '');
+  if (_leadingEscapedNewlinesRe.hasMatch(out)) {
+    final rest = out.replaceFirst(_leadingEscapedNewlinesRe, '');
+    if (rest.isEmpty || _incompleteOpenTagPrefixRe.hasMatch(rest)) return '';
+    out = rest;
+  }
+  // 仅剥离最后一个尚未闭合的选项标签（已闭合的留给 PresetChoiceParser 解析）
+  final openMatches = _choiceOpenTagRe.allMatches(out).toList();
+  for (var i = openMatches.length - 1; i >= 0; i--) {
+    final m = openMatches[i];
+    final tagName = m.group(1) ?? '';
+    if (tagName.isEmpty) continue;
+    final afterOpen = out.substring(m.end);
+    final closeRe = RegExp(
+      '</${RegExp.escape(tagName)}\\s*>',
+      caseSensitive: false,
+    );
+    if (!closeRe.hasMatch(afterOpen)) {
+      out = out.substring(0, m.start);
+      break;
     }
   }
   return out.trimRight();

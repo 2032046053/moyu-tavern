@@ -131,7 +131,8 @@ def run_lightweight_migrations() -> None:
                               "reasoning_effort": "VARCHAR(16) NOT NULL DEFAULT ''",
                               "thinking_budget": "INTEGER NOT NULL DEFAULT -1",
                               "memory_db_json": "TEXT NOT NULL DEFAULT '{}'",
-                              "agent_worldbook_json": "TEXT NOT NULL DEFAULT '{}'"},
+                              "agent_worldbook_json": "TEXT NOT NULL DEFAULT '{}'",
+                              "arcadia_state_json": "TEXT NOT NULL DEFAULT '{}'"},
             "companion_friends": {
                 "last_proactive_at": "DATETIME",
             },
@@ -301,6 +302,7 @@ def run_lightweight_migrations() -> None:
             ("chat_memory_entries", "idx_chat_mem_entries_chat_seq", "chat_memory_entries (chat_id, source_end_seq)"),
             ("admin_audit_logs", "idx_admin_audit_created_action", "admin_audit_logs (created_at, action)"),
             ("system_error_logs", "idx_sys_error_created_cat", "system_error_logs (created_at, category)"),
+            ("arcadia_archive_records", "ix_arcadia_archive_user_kind_created", "arcadia_archive_records (user_id, kind, created_at)"),
         ]
         for table_name, idx_name, idx_def in composite_indexes:
             if table_name in tables:

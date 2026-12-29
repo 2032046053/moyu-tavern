@@ -16,6 +16,7 @@ from .api.admin_routes import (
 )
 from .api.auth_routes import router as auth_router
 from .api.android_update_routes import router as android_update_router
+from .api.arcadia_routes import router as arcadia_router
 from .api.card_extensions_routes import router as card_extensions_router
 from .api.character_routes import router as character_router
 from .api.chat_routes import router as chat_router
@@ -401,6 +402,21 @@ async def _periodic_storage_maintenance():
         await asyncio.sleep(6 * 3600)
 
 
+async def _periodic_arcadia_upstream_sync() -> None:
+    """后台定期跟随上游仓库 QingyuanSTUDIO/ArcadiaItemWorkshop-v2 实时同步版本、词库与常驻条目。"""
+    from .services.arcadia_service import sync_arcadia_upstream
+
+    await asyncio.sleep(8)
+    while True:
+        try:
+            await sync_arcadia_upstream(force=False)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logging.getLogger(__name__).debug("阿卡狄亚上游定时同步跳过（使用内置基线）")
+        await asyncio.sleep(6 * 3600)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(bind=engine)
@@ -417,13 +433,17 @@ async def lifespan(_: FastAPI):
     set_main_event_loop(running_loop)
     worker = asyncio.create_task(_recover_wallet_holds())
     storage_worker = asyncio.create_task(_periodic_storage_maintenance())
+    arcadia_sync_worker = asyncio.create_task(_periodic_arcadia_upstream_sync())
     try:
         yield
     finally:
         set_main_event_loop(None)
         worker.cancel()
         storage_worker.cancel()
-        await asyncio.gather(worker, storage_worker, return_exceptions=True)
+        arcadia_sync_worker.cancel()
+        await asyncio.gather(
+            worker, storage_worker, arcadia_sync_worker, return_exceptions=True
+        )
         await close_shared_http_client()
 
 
@@ -536,6 +556,7 @@ def create_app() -> FastAPI:
     app.include_router(companion_group_router)
     app.include_router(play_modes_router)
     app.include_router(plugin_router)
+    app.include_router(arcadia_router)
     app.include_router(fun_modes_router)
     app.include_router(image_gen_router)
     app.include_router(mystery_router)

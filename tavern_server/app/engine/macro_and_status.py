@@ -1504,12 +1504,134 @@ def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: b
     return text.strip()
 
 
+_LEAKED_BACKEND_BLOCK_RE = re.compile(
+    r"(?:\\n|\r?\n)*<(?:(current_event)\b[^>]*>[\s\S]*?</current_event\s*>|(progress)(?![^>]*\b(?:value|max)\s*=)\b[^>]*>[\s\S]*?</progress\s*>)(?:\\n)*",
+    re.IGNORECASE,
+)
+_LEAKED_BACKEND_UNCLOSED_RE = re.compile(
+    r"(?:\\n)*\s*<(?:current_event\b[^>]*>|progress(?![^>]*\b(?:value|max)\s*=)\b[^>]*>)[\s\S]*$",
+    re.IGNORECASE,
+)
+_HAS_BACKEND_STATE_TAG_RE = re.compile(
+    r"<current_event(?=[\s/>]|$)|</current_event\s*>|<progress(?![^>]*\b(?:value|max)\s*=)(?=[\s/>]|$)",
+    re.IGNORECASE,
+)
+_LEADING_LITERAL_NEWLINES_RE = re.compile(r"^(?:\s*\\n)+\s*")
+_LEADING_ESCAPED_SYS_RE = re.compile(
+    r"^(?:\\n)+\s*<(?:current_event|progress(?![^>]*\b(?:value|max)\s*=)|world_info|story_state|system|instructions|memory_vault)\b",
+    re.IGNORECASE,
+)
+_SYS_LEAK_NORMALIZE_RE = re.compile(r"[\s\r\n\\`*_~#>\-\[\]()（）【】「」『』\"'：:，,。！？!?；;·]+")
+
+
+def sanitize_leaked_preset_blocks_for_display(text: str, *, streaming: bool = False) -> str:
+    """清理模型偶发夹带或开头吐出的后台系统元标签（如 NDE <current_event>/<progress> 及前置字面量 \\n）。
+    - streaming=True：流式阶段同时遮罩尚未闭合的 <current_event>/<progress> 与纯字面量 \\n 开头，避免屏幕闪烁；
+    - streaming=False：剥离已闭合的后台状态块及仅在剥离后残留的前置字面量 \\n；若剥离后已无有效正文则返回空串，交由上层判断处理。
+    """
+    if not text:
+        return ""
+    raw = str(text)
+    has_backend_tag = bool(_HAS_BACKEND_STATE_TAG_RE.search(raw))
+    has_leading_escaped_nl = bool(_LEADING_LITERAL_NEWLINES_RE.match(raw))
+    if not has_backend_tag and not has_leading_escaped_nl:
+        return raw
+
+    out = raw
+    if has_backend_tag:
+        out = _LEAKED_BACKEND_BLOCK_RE.sub("", out)
+        # <current_event> 与非 HTML5 <progress> 均为纯后台状态元标签，哪怕非流式因 max_tokens 截断未闭合也必须剥离防污染落库
+        out = _LEAKED_BACKEND_UNCLOSED_RE.sub("", out)
+        # 若原本带字面量 \n 且剥离后台块后开头残留字面量 \n，顺带清理
+        out = _LEADING_LITERAL_NEWLINES_RE.sub("", out)
+    elif has_leading_escaped_nl:
+        # 流式刚开始只吐出了 "\n\n\n\n"（等待后面判断是不是 <current_event>），暂缓展示；仅在后续为空或未完整开标签时遮罩
+        rest = _LEADING_LITERAL_NEWLINES_RE.sub("", out)
+        if streaming and (not rest or re.match(r"^<[a-zA-Z_]*$", rest)):
+            return ""
+        if rest:
+            out = rest
+    return out.strip()
+
+
+def detect_preset_or_prompt_leak(
+    raw_output: str,
+    prompt_messages: Optional[List[Dict[str, str]]] = None,
+) -> Optional[str]:
+    """检测上游模型（尤其在重新生成时）是否误将预设条目、系统指令或 NDE <current_event>/<progress> 后台块当作正文输出。
+    仅在命中高置信度泄漏特征时返回原因码，绝不误判正常剧情正文。
+    """
+    text = str(raw_output or "").strip()
+    if not text:
+        return None
+    # 先剥离全部思维链标签（涵盖 <think>/<thinking>/<thought>/<reasoning>/<tucao> 等），避免带 <thinking> 前缀的预设泄漏逃过检测
+    without_think = _THINK_RE.sub("", text)
+    without_think = _HISTORY_COT_BLOCK_RE.sub("", without_think)
+    without_think = _HISTORY_UNCLOSED_COT_RE.sub("", without_think)
+    without_think = _HISTORY_STRAY_COT_CLOSE_RE.sub("", without_think).strip()
+    if not without_think:
+        return None
+    low = without_think.lower()
+
+    has_nde_tag = bool(_HAS_BACKEND_STATE_TAG_RE.search(without_think))
+    literal_nl_count = without_think.count("\\n")
+    real_nl_count = without_think.count("\n")
+
+    # 1. 字面量 \n 转义开头紧跟系统标签（如 \n\n\n\n<current_event>\n...\n<progress>\n...）
+    if _LEADING_ESCAPED_SYS_RE.match(without_think):
+        stripped = sanitize_leaked_preset_blocks_for_display(without_think, streaming=True)
+        if len(stripped.replace("\\n", "").strip()) < 30:
+            return "escaped_system_tag_leak"
+
+    # 2. 大量字面量 \n（无真实换行）包裹系统状态块或 [System Note]
+    if literal_nl_count >= 3 and real_nl_count <= 1 and (has_nde_tag or "[system note]" in low):
+        stripped = sanitize_leaked_preset_blocks_for_display(without_think, streaming=True)
+        if len(stripped.replace("\\n", "").strip()) < 30:
+            return "escaped_prompt_block_leak"
+
+    # 3. 整条回复几乎全由 <current_event>/<progress> 后台状态标签构成，几乎没有剧情正文
+    if has_nde_tag:
+        stripped = sanitize_leaked_preset_blocks_for_display(without_think, streaming=True)
+        if len(stripped.replace("\\n", "").strip()) < 20:
+            return "nde_state_block_only"
+
+    # 4. 整段逐字复读发给模型的 system 预设/世界书/插件注入原文
+    if prompt_messages and len(without_think) >= 50:
+        unescaped = without_think.replace("\\n", "\n")
+        norm_out = _SYS_LEAK_NORMALIZE_RE.sub("", unescaped)
+        if len(norm_out) >= 45:
+            sys_blobs: List[str] = []
+            for m in prompt_messages:
+                role = str(m.get("role") or "")
+                content = str(m.get("content") or "")
+                if not content:
+                    continue
+                if role == "system" or (role == "user" and content.lstrip().startswith("[System Note]")):
+                    norm_s = _SYS_LEAK_NORMALIZE_RE.sub("", content.replace("\\n", "\n"))
+                    if len(norm_s) >= 45:
+                        sys_blobs.append(norm_s)
+            if sys_blobs:
+                if any(norm_out in blob for blob in sys_blobs):
+                    return "system_prompt_verbatim_echo"
+                # 滑动窗口检测：若超过 75% 的正文分片逐字抄自 system 预设块，同样判定为预设泄漏
+                win = 28
+                if len(norm_out) >= win * 2:
+                    step = max(14, len(norm_out) // 10)
+                    samples = [norm_out[i : i + win] for i in range(0, len(norm_out) - win + 1, step)][:12]
+                    if samples:
+                        hits = sum(1 for seg in samples if any(seg in blob for blob in sys_blobs))
+                        if hits / len(samples) >= 0.75:
+                            return "system_prompt_verbatim_echo"
+    return None
+
+
 def strip_partial_blocks_for_display(streaming_text: str) -> str:
-    """在流式吐字阶段隐藏未闭合或已闭合的 <think>/<status> 及未闭合的 CoT/选项卡标签尾部，让前端只展示纯净正文。"""
+    """在流式吐字阶段隐藏未闭合或已闭合的 <think>/<status> 及未闭合的 CoT/选项卡/后台系统块尾部，让前端只展示纯净正文。"""
     cleaned = _THINK_RE.sub("", streaming_text)
     if "<think>" in cleaned.lower():
         idx = cleaned.lower().find("<think>")
         cleaned = cleaned[:idx]
+    cleaned = sanitize_leaked_preset_blocks_for_display(cleaned, streaming=True)
 
     # 对常见 CoT 标签与预设选项标签，仅隐藏「尚未闭合」的尾部（已闭合的保留给后续正则或前端组件处理）
     for hide_re in (_STREAM_COT_HIDE_RE, _STREAM_CHOICE_HIDE_RE):

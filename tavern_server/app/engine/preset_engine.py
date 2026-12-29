@@ -1,5 +1,6 @@
 import copy
 import json
+import re
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -372,6 +373,41 @@ def get_default_preset_dict() -> Dict[str, Any]:
     return copy.deepcopy(build_builtin_presets()[0])
 
 
+def is_suspicious_system_prefill(text: Any) -> bool:
+    """判断预填充字符串是否疑似系统上下文数据块（如 NDE <current_event>/<progress>、世界书或双转义 \\n 块），
+    避免把本应作为背景参考的系统块误放进末尾 assistant prefill 导致模型复读或直接吐出预设原文。
+    """
+    if not isinstance(text, str):
+        return True
+    s = text.strip()
+    if not s:
+        return True
+    low = s.lower()
+    if re.match(r"^(?:\\n)+\s*<", s):
+        return True
+    if any(
+        tag in low
+        for tag in (
+            "<current_event",
+            "</current_event>",
+            "<world_info",
+            "<story_state",
+            "<memory_vault",
+            "<story_progress",
+            "<system_prompt",
+            "[system note]",
+            "【原生状态栏输出协议】",
+            "【本轮动态状态",
+        )
+    ):
+        return True
+    # 排除合法 HTML5 进度条（带 value= / max= 属性），仅拦截后台无属性状态块 <progress>
+    if re.search(r"<progress(?![^>]*\b(?:value|max)\s*=)(?=[\s/>]|$)|</progress\s*>", low):
+        if not re.search(r"<progress[^>]*\b(?:value|max)\s*=", low):
+            return True
+    return False
+
+
 def normalize_sampling(raw: Any) -> Dict[str, Any]:
     base = dict(DEFAULT_SAMPLING)
     if not isinstance(raw, dict):
@@ -412,7 +448,7 @@ def normalize_sampling(raw: Any) -> Dict[str, Any]:
     raw_prefill = raw.get("assistant_prefill")
     if raw_prefill is None:
         raw_prefill = raw.get("assistantPrefill")
-    if isinstance(raw_prefill, str) and raw_prefill.strip():
+    if isinstance(raw_prefill, str) and raw_prefill.strip() and not is_suspicious_system_prefill(raw_prefill):
         base["assistant_prefill"] = raw_prefill[:1000]
     base["max_tokens"] = _i("max_tokens", 2048, 128, 65536)
     base["squash_mid_system"] = bool(raw.get("squash_mid_system", False))
@@ -684,7 +720,13 @@ def parse_imported_preset_json(
             "assistant_prefill",
             sampling_src.get(
                 "assistantPrefill",
-                data.get("assistant_prefill", data.get("continue_prefill")),
+                data.get("assistant_prefill")
+                if isinstance(data.get("assistant_prefill"), str)
+                else (
+                    data.get("continue_prefill")
+                    if isinstance(data.get("continue_prefill"), str)
+                    else ""
+                ),
             ),
         ),
         "temperature": sampling_src.get("temperature", data.get("temperature", 0.85)),

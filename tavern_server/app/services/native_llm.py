@@ -1,5 +1,7 @@
 from urllib.parse import quote, urlsplit
 
+from ..engine.preset_engine import is_suspicious_system_prefill
+
 
 def _resolve_thinking_budget_from_params(params: dict) -> tuple[bool, int | None]:
     """从 preset/plugin sampling 字典解析思考预算，返回 (explicit_disable, budget_or_none)。"""
@@ -53,7 +55,11 @@ def native_request(base, model, key, messages, sampling, temperature=None):
             turns.append({"role": role, "parts": [part]})
     params = sampling if isinstance(sampling, dict) else {}
     prefill_text = str(params.get("assistant_prefill") or "")
-    if prefill_text.strip() and (not turns or turns[-1]["role"] != "assistant"):
+    if (
+        prefill_text.strip()
+        and not is_suspicious_system_prefill(prefill_text)
+        and (not turns or turns[-1]["role"] != "assistant")
+    ):
         turns.append({"role": "assistant", "parts": [{"text": prefill_text}]})
     disable_thinking, thinking_budget = _resolve_thinking_budget_from_params(params)
     session_id = str(params.get("session_id") or "").strip()
@@ -69,7 +75,25 @@ def native_request(base, model, key, messages, sampling, temperature=None):
             for part in turn["content"]:
                 part["type"] = "text"
         if len(turns) > 1:
-            turns[-2]["content"][-1]["cache_control"] = {"type": "ephemeral"}
+            def _is_sys_note_turn(t: dict) -> bool:
+                if t.get("role") != "user":
+                    return False
+                parts = t.get("content") or []
+                return bool(parts) and all(str(p.get("text") or "").startswith("[System Note]\n") for p in parts)
+
+            cache_idx = len(turns) - 1
+            while cache_idx >= 1 and turns[cache_idx]["role"] == "assistant":
+                if any(t["role"] == "user" for t in turns[:cache_idx]):
+                    cache_idx -= 1
+                else:
+                    break
+            while cache_idx >= 1 and _is_sys_note_turn(turns[cache_idx]):
+                cache_idx -= 1
+            cache_idx -= 1
+            while cache_idx >= 1 and _is_sys_note_turn(turns[cache_idx]):
+                cache_idx -= 1
+            if cache_idx >= 0 and turns[cache_idx].get("content"):
+                turns[cache_idx]["content"][-1]["cache_control"] = {"type": "ephemeral"}
         max_tokens = int(params.get("max_tokens") or 2048)
         body = {"model": model, "messages": turns, "stream": True, "max_tokens": max_tokens}
         thinking_enabled = False

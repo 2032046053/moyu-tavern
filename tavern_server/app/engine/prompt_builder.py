@@ -11,7 +11,7 @@ from .story_studio import (
     normalize_compiler_config,
     normalize_story_state,
 )
-from .preset_engine import get_default_preset_dict, normalize_prompts
+from .preset_engine import get_default_preset_dict, is_suspicious_system_prefill, normalize_prompts
 
 # 分块截断步长（每次超限时按固定 8 条消息 = 4 轮对话整块丢弃，避免逐条挤出导致前缀平移击穿 KV Cache）
 CHUNK_EVICTION_STRIDE = 8
@@ -53,6 +53,47 @@ def _format_lore_lines(
         )
         lines.append(f"- {book_prefix}[{title}]: {body}")
     return "\n".join(lines)
+
+
+def is_background_state_prompt_block(text: str) -> bool:
+    """判断提示词块是否属于 NDE/世界书/记忆库等后台状态数据块（如 <current_event> / <progress>）。
+    此类纯背景状态参考应置于最后一条用户发言之前，避免压在用户发言末尾导致重生成时模型直接复读或续写它。
+    """
+    s = str(text or "").strip()
+    if not s:
+        return False
+    low = s.lower()
+    return any(
+        marker in low
+        for marker in (
+            "<current_event",
+            "</current_event>",
+            "<progress>",
+            "<progress ",
+            "</progress>",
+            "<world_info",
+            "<memory_vault",
+            "<story_progress",
+        )
+    )
+
+
+def insert_before_last_user(
+    messages: List[Dict[str, str]],
+    items: List[Dict[str, str]],
+) -> None:
+    """将动态背景参考块插入到最后一条 user 消息之前（保护静态前缀 KV-Cache，同时不抢占玩家最新发言的末尾焦点）。"""
+    if not items:
+        return
+    last_user_idx = -1
+    for i in range(len(messages) - 1, -1, -1):
+        if messages[i].get("role") == "user":
+            last_user_idx = i
+            break
+    if last_user_idx != -1:
+        messages[last_user_idx:last_user_idx] = items
+    else:
+        messages.extend(items)
 
 
 def insert_before_trailing_prefill(
@@ -267,6 +308,8 @@ def build_tavern_messages(
     mvu_state_json: str = "",
     vault_static_memory: str = "",
     vault_dynamic_memory: str = "",
+    arcadia_static_memory: str = "",
+    arcadia_dynamic_memory: str = "",
     compact_keep_messages: Optional[int] = None,
     reserve_plugin_tokens: int = 0,
     agent_selected_keys: Optional[set] = None,
@@ -484,11 +527,27 @@ def build_tavern_messages(
             text = expand_mvu_variable_macros(text, mvu_state_json)
 
         if inj_pos == 1:
-            depth_injections.append((inj_depth, idx, role, text.strip()))
+            stripped_t = text.strip()
+            eff_depth = inj_depth
+            eff_role = role
+            if eff_role == "assistant" and is_suspicious_system_prefill(stripped_t):
+                # 深度注入若把后台状态块误配为 assistant，强降级为 system 并至少后移至 depth=1
+                eff_role = "system"
+                eff_depth = max(1, eff_depth)
+            elif eff_depth == 0 and eff_role == "system" and is_background_state_prompt_block(stripped_t):
+                eff_depth = 1
+            depth_injections.append((eff_depth, idx, eff_role, stripped_t))
         elif not seen_history_slot:
             _append_or_merge_prefix(prefix_messages, role, text)
         else:
-            suffix_messages.append({"role": role, "content": text.strip()})
+            stripped_t = text.strip()
+            if role == "assistant" and is_suspicious_system_prefill(stripped_t):
+                # 防止预设尾段把 <current_event>/<progress> 等系统状态块误设成 assistant 角色，诱导模型续写预设
+                depth_injections.append((1, idx, "system", stripped_t))
+            elif role == "system" and is_background_state_prompt_block(stripped_t):
+                depth_injections.append((1, idx, "system", stripped_t))
+            else:
+                suffix_messages.append({"role": role, "content": stripped_t})
 
     # 兼容第三方 SillyTavern 预设（如 Izumi_0923）只启用 worldInfoBefore 而关闭/省略 worldInfoAfter 的情况：
     # 在 ST 中 ↑Char 槽同时承载蓝灯常驻与绿灯按需触发条目，因此若某一区词条未被预设显式渲染且未被上下文编译器排除，
@@ -537,13 +596,19 @@ def build_tavern_messages(
         _append_or_merge_prefix(prefix_messages, "system", "【自动分块剧情摘要】\n" + archived_summary)
     if vault_static_memory.strip() and "memory_summary" not in excluded:
         _append_or_merge_prefix(prefix_messages, "system", vault_static_memory.strip())
+    if arcadia_static_memory.strip():
+        _append_or_merge_prefix(prefix_messages, "system", arcadia_static_memory.strip())
     if memory_note.strip():
         _append_or_merge_prefix(prefix_messages, "system", "【本会话剧情记忆】\n" + memory_note.strip())
 
     # 本轮检索结果随用户输入变化，放在历史之后、预设后置指令之前（100% 保护静态前缀 KV-Cache）。
+    # 注意：阿卡狄亚终端动态状态走独立参数 arcadia_dynamic_memory，绝不混入 vault_dynamic_memory，
+    # 避免开启阿卡狄亚终端后令 not vault_dynamic_memory.strip() 变假而意外关闭滚动历史摘要召回！
     recalled_messages = []
     if vault_dynamic_memory.strip() and "memory_summary" not in excluded:
         recalled_messages.append({"role": "system", "content": vault_dynamic_memory.strip()})
+    if arcadia_dynamic_memory.strip():
+        recalled_messages.append({"role": "system", "content": arcadia_dynamic_memory.strip()})
     if archived_history and not vault_dynamic_memory.strip():
         query = next((m["content"] for m in reversed(clean_history) if m["role"] == "user"), "")
         archived = clean_prompt_history(archived_history, keep_recent=0, filters=filters)
@@ -597,7 +662,9 @@ def build_tavern_messages(
             insert_at = max(0, len(history_stream) - d)
             history_stream[insert_at:insert_at] = items_to_insert
 
-    messages = prefix_messages + history_stream + recalled_messages + suffix_messages
+    if recalled_messages:
+        insert_before_last_user(history_stream, recalled_messages)
+    messages = prefix_messages + history_stream + suffix_messages
     if not messages:
         messages = [
             {

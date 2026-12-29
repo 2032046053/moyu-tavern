@@ -614,3 +614,259 @@ async def test_stream_llm_completion_merges_reasoning_content_into_single_think_
     assert joined == "<think>第一步思考</think>正式回复"
     assert joined.count("<think>") == 1
     assert joined.count("</think>") == 1
+
+
+@pytest.mark.asyncio
+async def test_regenerate_blocks_preset_and_nde_context_leak_with_auto_retry(monkeypatch):
+    """验证重新生成防预设/后台上下文块当正文输出的完整闭环：
+    1) NDE <current_event>/<progress> 等后台状态块自动退居最后一条 user 之前，且绝不被误识别为 assistant_prefill；
+    2) 重生成开场白（无前置 user）自动补齐 user 触发锚点并注入重生成防复读护栏；
+    3) 上游模型若在重生成时抽风吐出 \\n\\n\\n\\n<current_event>\\n...<progress>... 或逐字复读预设原文，
+       流式预览全程遮罩不闪烁，generation_hub 自动无感纠偏重生成 1 次并落库纯净正文！
+    """
+    from app.engine.macro_and_status import (
+        detect_preset_or_prompt_leak,
+        sanitize_leaked_preset_blocks_for_display,
+        strip_partial_blocks_for_display,
+    )
+    from app.engine.preset_engine import parse_imported_preset_json
+    from app.engine.prompt_builder import build_tavern_messages
+
+    # 1. 校验字面量 \n + <current_event>/<progress> 泄漏检测与流式遮罩（1:1 复现线上截图场景）
+    screenshot_leak = (
+        r"\n\n\n\n<current_event>\n当前主线任务: MQ.Ⅱ_脱离风俗业与新生活 (进行中) \n"
+        r"当前支线事件:\n SQ.14_赏金变现与花店重启 (已完成) \n"
+        r"最新使用支线事件编号: SQ.14\n</current_event>\n"
+        r"<progress>\nPG.183\n时间推进: 2024-04-06 09:45 → 2024-04-06 09:55\n地"
+    )
+    assert strip_partial_blocks_for_display(screenshot_leak) == ""
+    assert detect_preset_or_prompt_leak(screenshot_leak) == "escaped_system_tag_leak"
+
+    # 1b. 带 <thinking> 扩展思考前缀的泄漏同样必须被捕获；合法 HTML5 <progress value="60" max="100"> 绝不误杀
+    thinking_wrapped_leak = "<thinking>让我整理一下状态</thinking>\n" + screenshot_leak
+    assert detect_preset_or_prompt_leak(thinking_wrapped_leak) == "escaped_system_tag_leak"
+    html5_progress_prose = '她看着终端屏幕上跳动的进度条：<progress value="60" max="100">60%</progress>，轻轻呼了口气。'
+    assert detect_preset_or_prompt_leak(html5_progress_prose) is None
+    assert '<progress value="60" max="100">' in sanitize_leaked_preset_blocks_for_display(html5_progress_prose)
+
+    # 正常正文夹带已闭合后台状态块时不误判为整段泄漏，仅优雅剥离后台块保留正文
+    mixed_normal = (
+        "奶绿姐把剪好的白百合放进温水桶里，抬头朝小糖微微一笑。\n\n"
+        "<current_event>\n当前主线任务: MQ.Ⅱ_脱离风俗业与新生活 (进行中)\n</current_event>"
+    )
+    assert detect_preset_or_prompt_leak(mixed_normal) is None
+    assert "奶绿姐把剪好的白百合放进温水桶里" in sanitize_leaked_preset_blocks_for_display(mixed_normal)
+    assert "<current_event>" not in sanitize_leaked_preset_blocks_for_display(mixed_normal)
+
+    # 逐字复读 system 预设原文必须命中 system_prompt_verbatim_echo
+    long_preset_rule = (
+        "【核心叙事准则】所有角色行动必须严格遵循现实物理逻辑与人物心理连贯性，"
+        "禁止跳出剧情进行场外说教，禁止在未触发事件时提前剧透后续主线伏笔与秘密组织名单。"
+    )
+    assert (
+        detect_preset_or_prompt_leak(
+            long_preset_rule,
+            [{"role": "system", "content": long_preset_rule}, {"role": "user", "content": "继续"}],
+        )
+        == "system_prompt_verbatim_echo"
+    )
+
+    # 2. 校验预设导入过滤布尔 continue_prefill 与伪系统状态 prefill，并将后台块排在最后一条 user 之前
+    raw_preset = json.dumps(
+        {
+            "preset_name": "NDE_Guard_Preset",
+            "continue_prefill": True,
+            "prompts": [
+                {"identifier": "main", "name": "主规则", "role": "system", "content": long_preset_rule},
+                {"identifier": "chatHistory", "marker": True, "role": "system"},
+                {
+                    "identifier": "nde_state_tail",
+                    "name": "NDE当前事件",
+                    "role": "assistant",
+                    "content": "<current_event>\n当前主线任务: MQ.Ⅱ\n</current_event>\n<progress>\nPG.183\n</progress>",
+                },
+            ],
+            "prompt_order": [
+                {
+                    "character_id": 100001,
+                    "order": [
+                        {"identifier": "main", "enabled": True},
+                        {"identifier": "chatHistory", "enabled": True},
+                        {"identifier": "nde_state_tail", "enabled": True},
+                    ],
+                }
+            ],
+        },
+        ensure_ascii=False,
+    )
+    _pn, _pd, samp_norm, prompts_norm = parse_imported_preset_json(raw_preset)
+    assert "assistant_prefill" not in samp_norm
+    built = build_tavern_messages(
+        char_name="奶绿",
+        char_title="花店老板",
+        system_persona="温柔细心",
+        user_name="小糖",
+        user_persona="搭档",
+        enable_status_bar=False,
+        initial_location="永安路花店",
+        current_affinity=80,
+        candidate_lore_entries=[],
+        history=[{"role": "user", "content": "我们先把门打开醒花吧。"}],
+        preset={"sampling": samp_norm, "prompts": prompts_norm},
+    )
+    # 后台 <current_event> 被自动降为 system 并放到最后一条 user 之前，确保用户发言居末
+    assert built[-1]["role"] == "user"
+    assert built[-1]["content"] == "我们先把门打开醒花吧。"
+    assert any("<current_event>" in m["content"] and m["role"] == "system" for m in built[:-1])
+
+    # 3. 端到端重生成：模型第 1 次抽风输出截图同款泄漏，generation_hub 自动无感纠偏重生成 1 次并返回纯净正文
+    uid, token, char_id = _ensure_user_and_char(f"regen_leak_{uuid.uuid4().hex[:8]}@moyu.test")
+    headers = {"Authorization": f"Bearer {token}"}
+    with SessionLocal() as db:
+        plg = UserPlugin(
+            user_id=uid,
+            name="NDE 测试插件",
+            slug=f"nde-leak-{uuid.uuid4().hex[:6]}",
+            version="5.4.0",
+            source_type="manual",
+            is_enabled=True,
+            manifest_json="{}",
+            settings_json="{}",
+            hooks_json=json.dumps(
+                {
+                    "promptInjections": [
+                        {
+                            "id": "st_prompt_nde_state",
+                            "name": "NDE 状态",
+                            "position": "after_last_user",
+                            "role": "system",
+                            "depth": 0,
+                            "content": "<current_event>\n当前主线任务: MQ.Ⅱ_脱离风俗业与新生活 (进行中)\n</current_event>",
+                            "enabled": True,
+                        }
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+        )
+        db.add(plg)
+        db.commit()
+
+    calls: list[dict] = []
+
+    async def _fake_stream_with_leak(**kwargs):
+        usage_out = kwargs.get("usage_out")
+        if isinstance(usage_out, dict):
+            usage_out["prompt_tokens"] = 100
+            usage_out["completion_tokens"] = 50
+        calls.append(
+            {
+                "messages": list(kwargs.get("messages") or []),
+                "sampling": dict(kwargs.get("sampling") or {}),
+            }
+        )
+        if len(calls) == 1:
+            # 正常第 1 轮生成
+            yield "早春的阳光照进花店橱窗，奶绿姐系好围裙微笑着迎接新的一天。"
+        elif len(calls) == 2:
+            # 重生成第 1 次尝试：模拟上游抽风吐出带字面量 \n 的预设/NDE 状态块
+            yield screenshot_leak
+        else:
+            # 自动纠偏重生成：返回纯净剧情正文
+            yield "她拧干手里的毛巾，转身把一束还沾着露珠的白百合递到小糖手边。"
+
+    monkeypatch.setattr(gen_hub_module, "stream_llm_completion", _fake_stream_with_leak)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        init_res = await client.get(f"/api/chats/by-character/{char_id}", headers=headers)
+        assert init_res.status_code == 200
+        chat_id = init_res.json()["chat"]["id"]
+
+        r0 = await client.post(
+            f"/api/chats/{chat_id}/messages",
+            headers=headers,
+            json={"content": "早上好，今天生意怎么样？"},
+        )
+        assert r0.status_code == 200
+        await _wait_task_finished(r0.json()["taskId"])
+
+        # 点击重新生成
+        r_reg = await client.post(f"/api/chats/{chat_id}/regenerate", headers=headers)
+        assert r_reg.status_code == 200
+        regen_task_id = r_reg.json()["taskId"]
+        await _wait_task_finished(regen_task_id)
+        task_state = gen_hub_module.generation_hub.get_task(regen_task_id)
+        assert task_state is not None
+
+        # 确认第 2 次调用（重生成首次）包含防泄漏护栏且 NDE <current_event> 在最后一条 user 之前
+        assert len(calls) == 3
+        regen_msgs = calls[1]["messages"]
+        last_user_i = max(i for i, m in enumerate(regen_msgs) if m["role"] == "user")
+        nde_i = next(i for i, m in enumerate(regen_msgs) if "<current_event>" in m["content"])
+        assert nde_i < last_user_i
+        assert any("【重生成正文锚点】" in m["content"] for m in regen_msgs)
+
+        # 确认第 3 次调用为自动纠偏重试（带【正文纠偏指令】且插在最后一条 user 之前 + 独立 moyu_fix_ session_id）
+        retry_msgs = calls[2]["messages"]
+        retry_last_u = max(i for i, m in enumerate(retry_msgs) if m["role"] == "user")
+        fix_i = next(i for i, m in enumerate(retry_msgs) if "【正文纠偏指令】" in m["content"])
+        assert fix_i < retry_last_u
+        assert str(calls[2]["sampling"].get("session_id") or "").startswith("moyu_fix_")
+
+        # 最终展示与数据库落库均为纯净正文，绝不包含 <current_event> 或字面量 \n
+        assert "白百合递到小糖手边" in task_state.display_text
+        assert "<current_event>" not in task_state.display_text
+        assert r"\n" not in task_state.display_text
+        hist_res = await client.get(f"/api/chats/{chat_id}/messages", headers=headers)
+        assert hist_res.status_code == 200
+        last_ai = hist_res.json()["messages"][-1]
+        active_text = last_ai["branches"][last_ai["activeBranchIndex"]]
+        assert "白百合递到小糖手边" in active_text
+        assert "<current_event>" not in active_text
+        assert r"\n" not in active_text
+
+        # 4. 极端兜底：若连续两次均返回脏预设泄漏，必须走报错中断流且绝不把脏预设写入数据库
+        async def _always_leak_stream(**kwargs):
+            yield screenshot_leak
+
+        monkeypatch.setattr(gen_hub_module, "stream_llm_completion", _always_leak_stream)
+        r_reg2 = await client.post(f"/api/chats/{chat_id}/regenerate", headers=headers)
+        assert r_reg2.status_code == 200
+        regen_task_id2 = r_reg2.json()["taskId"]
+        await _wait_task_finished(regen_task_id2)
+        ts2 = gen_hub_module.generation_hub.get_task(regen_task_id2)
+        assert ts2 is not None
+        assert ts2.error is not None and "拦截" in ts2.error
+        hist_res2 = await client.get(f"/api/chats/{chat_id}/messages", headers=headers)
+        last_ai2 = hist_res2.json()["messages"][-1]
+        assert "<current_event>" not in last_ai2["branches"][last_ai2["activeBranchIndex"]]
+
+    # 5. 非流式截断未闭合 <current_event>（无前置字面量 \n）也必须被干净剥离，同时不误伤 HTML5 <progress value=50 max=100>
+    unclosed_trunc = "她轻推开木门。\n<current_event>\n当前主线任务: 被截断的后台状态"
+    assert sanitize_leaked_preset_blocks_for_display(unclosed_trunc, streaming=False) == "她轻推开木门。"
+    html5_bar = '加载中：<progress value="50" max="100"></progress> 继续剧情。'
+    assert sanitize_leaked_preset_blocks_for_display(html5_bar, streaming=False) == html5_bar
+
+    # 6. 无插件用户的重生成正文锚点同样插入在最后一条 user 之前且不含反面标签关键词
+    from app.engine.plugin_engine import apply_user_plugins_to_turn
+
+    with SessionLocal() as db:
+        out_msgs, _, _ = apply_user_plugins_to_turn(
+            db=db,
+            user_id="nonexistent_user_no_plugins",
+            messages=[
+                {"role": "system", "content": "角色设定"},
+                {"role": "user", "content": "你好"},
+            ],
+            sampling={},
+            char_name="测试角色",
+            user_name="玩家",
+            is_regenerate=True,
+        )
+    assert out_msgs[-1]["role"] == "user"
+    guard_msgs = [m for m in out_msgs if "【重生成正文锚点】" in m["content"]]
+    assert len(guard_msgs) == 1
+    assert "<current_event>" not in guard_msgs[0]["content"]
+
+

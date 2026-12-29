@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/audio/ambient_sound_service.dart';
 import '../../../core/audio/character_tts_service.dart';
 import '../../../core/layout/tavern_responsive.dart';
@@ -123,6 +124,45 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
   CardStatusBundle? _cardStatusBundle;
   String _loadedCardStatusChatId = '';
   bool _cardHudCollapsed = false;
+  // 右侧工具栏 / 状态栏自定义可拉伸宽度（工具箱与状态栏/插件终端分别独立持久化）
+  double? _customInspectorToolsWidth;
+  double? _customInspectorStatusWidth;
+  bool _draggingInspectorWidth = false;
+
+  static const String _kPrefInspectorToolsWidth = 'desktop_inspector_width_tools';
+  static const String _kPrefInspectorStatusWidth = 'desktop_inspector_width_status';
+
+  Future<void> _loadInspectorWidths() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      final tw = sp.getDouble(_kPrefInspectorToolsWidth);
+      final sw = sp.getDouble(_kPrefInspectorStatusWidth);
+      if (!mounted) return;
+      if (tw != null || sw != null) {
+        setState(() {
+          if (tw != null && tw >= 260 && tw <= 2200) {
+            _customInspectorToolsWidth = tw;
+          }
+          if (sw != null && sw >= 260 && sw <= 2200) {
+            _customInspectorStatusWidth = sw;
+          }
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveInspectorWidth(bool isStatusMode, double? width) async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      final key =
+          isStatusMode ? _kPrefInspectorStatusWidth : _kPrefInspectorToolsWidth;
+      if (width == null) {
+        await sp.remove(key);
+      } else {
+        await sp.setDouble(key, width);
+      }
+    } catch (_) {}
+  }
 
   Future<void> _refreshCardStatus(String? chatId, {bool force = false}) async {
     final cleanId = (chatId ?? '').trim();
@@ -305,6 +345,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
     desktopLiveDragResizingNotifier.addListener(_handleLiveDragEnd);
     desktopEscapeInterceptor = _handleStageEscape;
     unawaited(_loadBookmarks());
+    unawaited(_loadInspectorWidths());
     Future.microtask(() {
       if (!mounted) return;
       unawaited(
@@ -1138,8 +1179,9 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
     final hideDialogueForPortrait = prefs.cinematicRevealGeneration &&
         session.isGenerating &&
         !_peekDuringGeneration;
-    // 960~1179px（及 Windows 窄窗 760~1179px）下右侧控制面板走悬浮侧滑抽屉，避免左中右三栏硬挤把中枢压扁
-    final useDrawerInspector = isCompactDesktop;
+    // 960~1179px（及 Windows 窄窗 < 1180px）下右侧控制面板走悬浮侧滑抽屉，避免左中右三栏硬挤把中枢压扁
+    final useDrawerInspector =
+        isCompactDesktop || screenW < kCompactDesktopBreakpoint;
     if (_autoInspectorVisible == null) {
       _autoInspectorVisible = screenW >= kUltraWideDesktopBreakpoint;
     } else if (screenW >= kUltraWideDesktopBreakpoint) {
@@ -1165,8 +1207,48 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
             .map((s) => s.plugin!.id)
             .toSet()
         : const <String>{};
+    final double defaultInspectorWidth =
+        dockIsStatusMode ? (screenW * 0.27).clamp(336.0, 392.0) : 306.0;
+    final double stagePad = compactChrome ? 6.0 : (isCompactDesktop ? 10.0 : 14.0);
+    const double minInspectorWidth = 280.0;
+    const double inspectorSplitHandleWidth = 14.0;
+    // 严格为中枢聊天主舞台预留顶栏与安全余量（普通桌面 540px，触控大屏 580px），彻底杜绝拉宽右侧栏时中枢顶栏溢出
+    final double minChatStageWidth = metrics.isTouchTablet ? 580.0 : 540.0;
+    final double maxInspectorWidth = math.max(
+      minInspectorWidth,
+      math.min(
+        screenW * 0.68,
+        screenW - stagePad * 2 - inspectorSplitHandleWidth - minChatStageWidth,
+      ),
+    );
+    final double? activeCustomInspectorWidth = dockIsStatusMode
+        ? _customInspectorStatusWidth
+        : _customInspectorToolsWidth;
     final double rightInspectorPanelWidth =
-        dockIsStatusMode ? (screenW * 0.27).clamp(336.0, 372.0) : 306.0;
+        (activeCustomInspectorWidth ?? defaultInspectorWidth)
+            .clamp(minInspectorWidth, maxInspectorWidth);
+
+    void cycleInspectorWidthPreset() {
+      HapticFeedback.selectionClick();
+      _triggerInspectorAnimation();
+      final cur = rightInspectorPanelWidth;
+      double? nextW;
+      if (cur < 460) {
+        nextW = 540.0.clamp(minInspectorWidth, maxInspectorWidth);
+      } else if (cur < 680 && maxInspectorWidth >= 700) {
+        nextW = 780.0.clamp(minInspectorWidth, maxInspectorWidth);
+      } else {
+        nextW = null; // 恢复默认舒适宽度
+      }
+      setState(() {
+        if (dockIsStatusMode) {
+          _customInspectorStatusWidth = nextW;
+        } else {
+          _customInspectorToolsWidth = nextW;
+        }
+      });
+      unawaited(_saveInspectorWidth(dockIsStatusMode, nextW));
+    }
 
     void handleDesktopSandboxSlash(String cmd) {
       dispatchPluginSandboxSlashCommand(
@@ -1221,10 +1303,9 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
       );
     }
 
-    final stagePad = compactChrome ? 6.0 : (isCompactDesktop ? 10.0 : 14.0);
     const double minCentralWidth = 560.0;
     final double inspectorWidth =
-        showInspector ? (rightInspectorPanelWidth + 24.0) : 0.0;
+        showInspector ? (rightInspectorPanelWidth + inspectorSplitHandleWidth) : 0.0;
     final double availableForWingAndCenter =
         screenW - stagePad * 2 - inspectorWidth - 16.0;
     final double minWingWidth =
@@ -1485,7 +1566,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
                         // 仅在显式点击展开/收起/巨幕切换时启用丝滑缓动；拖边临时穿越阈值时同一 Element 离屏保活 MP4 避免重建闪烁）
                         if (effectiveShowPortraitWing ||
                             (_showPortraitWing &&
-                                desktopLiveDragResizingNotifier.value)) ...[
+                                (desktopLiveDragResizingNotifier.value ||
+                                    _draggingInspectorWidth))) ...[
                           Offstage(
                             offstage: !effectiveShowPortraitWing,
                             child: TickerMode(
@@ -3237,10 +3319,59 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
                     ),
                   ),
 
-                  // 右翼：常驻可折叠会话与世界书控制台（显式开关丝滑滑入滑出，窗口拖拽缩放 1:1 零滞后）
+                  // 右翼可自由拉伸分割手柄：向左拉宽适配阿卡狄亚三栏 / NDE / Aphrodite 等不同插件面板，双击恢复默认宽度
+                  if (showInspector)
+                    DesktopResizableSplitHandle(
+                      key: const Key('desktop_inspector_split_handle'),
+                      accentColor: activeChar.accentColor,
+                      secondaryColor: tokens.secondaryAccent,
+                      tooltip: '左右拖动拉伸右侧工具栏 / 插件面板宽度（双击恢复默认）',
+                      onDragStart: () {
+                        _animateInspectorTransition = false;
+                        setState(() => _draggingInspectorWidth = true);
+                      },
+                      onDragDelta: (dx) {
+                        setState(() {
+                          final currentBase = (dockIsStatusMode
+                                  ? _customInspectorStatusWidth
+                                  : _customInspectorToolsWidth) ??
+                              rightInspectorPanelWidth;
+                          final next = (currentBase - dx)
+                              .clamp(minInspectorWidth, maxInspectorWidth);
+                          if (dockIsStatusMode) {
+                            _customInspectorStatusWidth = next;
+                          } else {
+                            _customInspectorToolsWidth = next;
+                          }
+                        });
+                      },
+                      onDragEnd: () {
+                        if (!mounted) return;
+                        setState(() => _draggingInspectorWidth = false);
+                        final saved = dockIsStatusMode
+                            ? _customInspectorStatusWidth
+                            : _customInspectorToolsWidth;
+                        unawaited(_saveInspectorWidth(dockIsStatusMode, saved));
+                      },
+                      onDoubleTapReset: () {
+                        HapticFeedback.selectionClick();
+                        _triggerInspectorAnimation();
+                        setState(() {
+                          if (dockIsStatusMode) {
+                            _customInspectorStatusWidth = null;
+                          } else {
+                            _customInspectorToolsWidth = null;
+                          }
+                        });
+                        unawaited(_saveInspectorWidth(dockIsStatusMode, null));
+                      },
+                    ),
+
+                  // 右翼：常驻可折叠且可自由拖拽调宽的会话与状态栏控制台（拖拽时 1:1 零滞后跟手并防 WebView 抢事件）
                   TweenAnimationBuilder<double>(
                     tween: Tween<double>(end: showInspector ? 1.0 : 0.0),
                     duration: (_animateInspectorTransition &&
+                            !_draggingInspectorWidth &&
                             !desktopResizingNotifier.value)
                         ? const Duration(milliseconds: 220)
                         : Duration.zero,
@@ -3261,12 +3392,15 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
                       );
                     },
                     child: RepaintBoundary(
-                      child: Padding(
-                        padding: const EdgeInsets.only(left: 14),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 220),
-                          curve: Curves.easeOutCubic,
-                          width: rightInspectorPanelWidth,
+                      child: AnimatedContainer(
+                        duration: (_draggingInspectorWidth ||
+                                desktopResizingNotifier.value)
+                            ? Duration.zero
+                            : const Duration(milliseconds: 200),
+                        curve: Curves.easeOutCubic,
+                        width: rightInspectorPanelWidth,
+                        child: IgnorePointer(
+                          ignoring: _draggingInspectorWidth && showInspector,
                           child: DesktopPrismaticRim(
                             primaryColor: tokens.accent,
                             secondaryColor: tokens.secondaryAccent,
@@ -3289,6 +3423,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
                               ),
                               onOpenFullCardStatus: () =>
                                   unawaited(openDesktopFullCardStatusHud()),
+                              onCycleInspectorWidth: cycleInspectorWidthPreset,
                             ),
                           ),
                         ),

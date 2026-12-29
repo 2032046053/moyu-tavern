@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Optional
 import uuid
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 from ..core.database import Base
 
@@ -182,6 +182,8 @@ class ChatSession(Base):
     memory_db_json: Mapped[str] = mapped_column(Text, default="{}")
     # 原生 AI 语义世界书（Agent 世界书）配置与决策日志（P2）
     agent_worldbook_json: Mapped[str] = mapped_column(Text, default="{}")
+    # 原生「阿卡狄亚终端」（ArcadiaItemWorkshop-v2 生态深度整合）会话状态
+    arcadia_state_json: Mapped[str] = mapped_column(Text, default="{}")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
@@ -703,3 +705,122 @@ class SharedPluginPackage(Base):
     is_published: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=_now)
+
+
+# ─────────────────────── 原生阿卡狄亚终端（ArcadiaItemWorkshop-v2 生态表） ───────────────────────
+
+
+class ArcadiaUserAccount(Base):
+    """玩家在阿卡狄亚网络的统一账户：狄隆余额、创作者称号、跨聊天任务成就与可选外接上游服务端。"""
+
+    __tablename__ = "arcadia_user_accounts"
+
+    user_id: Mapped[str] = mapped_column(String(40), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    short_code: Mapped[str] = mapped_column(String(16), index=True, default="")
+    dilong_points: Mapped[int] = mapped_column(Integer, default=1000)
+    active_title_id: Mapped[str] = mapped_column(String(64), default="traveler")
+    custom_title: Mapped[str] = mapped_column(String(64), default="")
+    quest_stats_json: Mapped[str] = mapped_column(Text, default="{}")
+    chat_messages_count: Mapped[int] = mapped_column(Integer, default=0)
+    external_server_url: Mapped[str] = mapped_column(String(512), default="")
+    external_token: Mapped[str] = mapped_column(String(512), default="")
+    last_chat_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_active_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class ArcadiaWorkshopEntry(Base):
+    """阿卡狄亚创意工坊与主线道具目录（完全兼容 arcadia-item v2 商品包与 2.24.0 词库筛选）。"""
+
+    __tablename__ = "arcadia_workshop_entries"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: _uuid("arc"))
+    author_user_id: Mapped[Optional[str]] = mapped_column(String(40), ForeignKey("users.id", ondelete="SET NULL"), index=True, nullable=True)
+    author_name: Mapped[str] = mapped_column(String(80), default="阿卡狄亚工坊")
+    entry_scope: Mapped[str] = mapped_column(String(24), default="workshop", index=True)  # workshop | default_item
+    name: Mapped[str] = mapped_column(String(120), index=True, nullable=False)
+    product_category: Mapped[str] = mapped_column(String(32), default="道具", index=True)
+    item_type: Mapped[str] = mapped_column(String(32), default="特殊道具", index=True)
+    quality: Mapped[str] = mapped_column(String(24), default="普通", index=True)
+    tags_json: Mapped[str] = mapped_column(Text, default="[]")
+    point_price: Mapped[int] = mapped_column(Integer, default=0)
+    redeem_price: Mapped[int] = mapped_column(Integer, default=10)
+    world_name: Mapped[str] = mapped_column(String(80), default="阿卡狄亚")
+    summary: Mapped[str] = mapped_column(String(240), default="")
+    package_json: Mapped[str] = mapped_column(Text, default="{}")
+    likes_count: Mapped[int] = mapped_column(Integer, default=0, index=True)
+    dislikes_count: Mapped[int] = mapped_column(Integer, default=0)
+    downloads_count: Mapped[int] = mapped_column(Integer, default=0, index=True)
+    collections_count: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(24), default="published", index=True)  # published | removed
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=_now)
+
+
+class ArcadiaWorkshopInteraction(Base):
+    """玩家与工坊条目的赞/踩、收藏与永久兑换权快照。"""
+
+    __tablename__ = "arcadia_workshop_interactions"
+    __table_args__ = (UniqueConstraint("user_id", "entry_id", name="uq_arcadia_user_entry"),)
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True, default=lambda: _uuid("arci"))
+    user_id: Mapped[str] = mapped_column(String(40), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    entry_id: Mapped[str] = mapped_column(String(64), ForeignKey("arcadia_workshop_entries.id", ondelete="CASCADE"), index=True, nullable=False)
+    vote: Mapped[str] = mapped_column(String(16), default="")  # "" | like | dislike
+    favorite: Mapped[bool] = mapped_column(Boolean, default=False)
+    collected: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    snapshot_json: Mapped[str] = mapped_column(Text, default="")
+    snapshot_hash: Mapped[str] = mapped_column(String(64), default="")
+    collected_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class ArcadiaChannelMessage(Base):
+    """阿卡狄亚网络 · 万界频道公开留言流（支持账号/角色/匿名三身份）。"""
+
+    __tablename__ = "arcadia_channel_messages"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True, default=lambda: _uuid("arcm"))
+    user_id: Mapped[str] = mapped_column(String(40), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    identity_mode: Mapped[str] = mapped_column(String(16), default="character")  # account | character | anonymous
+    display_name: Mapped[str] = mapped_column(String(80), default="匿名旅人")
+    world_label: Mapped[str] = mapped_column(String(80), default="")
+    title_badge: Mapped[str] = mapped_column(String(64), default="")
+    short_code: Mapped[str] = mapped_column(String(16), default="")
+    content: Mapped[str] = mapped_column(Text, default="")
+    is_hidden: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=_now)
+
+
+class ArcadiaArchiveRecord(Base):
+    """玩家归档表：私人道具（private）、草稿（draft）、狄隆流水（ledger）、任务领取记录（quest_claim）。"""
+
+    __tablename__ = "arcadia_archive_records"
+    __table_args__ = (Index("ix_arcadia_archive_user_kind_created", "user_id", "kind", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True, default=lambda: _uuid("arca"))
+    user_id: Mapped[str] = mapped_column(String(40), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    kind: Mapped[str] = mapped_column(String(24), index=True, nullable=False)  # private | draft | ledger | quest_claim
+    record_key: Mapped[str] = mapped_column(String(96), index=True, default="")
+    title: Mapped[str] = mapped_column(String(160), default="")
+    amount: Mapped[int] = mapped_column(Integer, default=0)
+    balance_after: Mapped[int] = mapped_column(Integer, default=0)
+    data_json: Mapped[str] = mapped_column(Text, default="{}")
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=_now)
+
+
+class ArcadiaQuestClaim(Base):
+    """阿卡狄亚任务领奖数据库级唯一幂等锁表，杜绝高并发重复领取奖励与成就刷分。"""
+
+    __tablename__ = "arcadia_quest_claims"
+
+    user_id: Mapped[str] = mapped_column(String(40), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    quest_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    character_id: Mapped[str] = mapped_column(String(64), default="")
+    rank: Mapped[str] = mapped_column(String(8), default="E")
+    reward_dilong: Mapped[int] = mapped_column(Integer, default=0)
+    claimed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

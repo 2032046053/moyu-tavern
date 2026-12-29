@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,6 +12,7 @@ import '../../../../core/theme/tavern_theme.dart';
 import '../../../../shared/widgets/desktop_cinema_fx.dart';
 import '../../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../../shared/widgets/theme_ambient_effects.dart';
+import '../../../arcadia/presentation/arcadia_terminal_view.dart';
 import '../../../auth/presentation/auth_controller.dart';
 import '../../../characters/data/mock_character_repository.dart';
 import '../../../characters/domain/character.dart';
@@ -55,6 +57,7 @@ class SessionControlDrawer extends ConsumerWidget {
     this.onSlashCommand,
     this.onRefreshCardStatus,
     this.onOpenFullCardStatus,
+    this.onCycleInspectorWidth,
   });
 
   final CharacterCardModel character;
@@ -69,6 +72,7 @@ class SessionControlDrawer extends ConsumerWidget {
   final ValueChanged<String>? onSlashCommand;
   final VoidCallback? onRefreshCardStatus;
   final VoidCallback? onOpenFullCardStatus;
+  final VoidCallback? onCycleInspectorWidth;
 
   Future<WorldbookPackageModel> _resolveBoundBookForTools(
     WidgetRef ref,
@@ -1613,6 +1617,91 @@ class SessionControlDrawer extends ConsumerWidget {
 
               const Divider(height: 28),
 
+              // 原生「阿卡狄亚终端」一等入口（无需先发消息、无需额外装插件，全场景一键直达）
+              Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [
+                      const Color(0xFFF472B6).withOpacityCompat(
+                        tokens.isDark ? 0.22 : 0.14,
+                      ),
+                      const Color(0xFFF59E0B).withOpacityCompat(
+                        tokens.isDark ? 0.12 : 0.08,
+                      ),
+                    ],
+                  ),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: const Color(0xFFF472B6).withOpacityCompat(0.45),
+                  ),
+                ),
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: InkWell(
+                    key: const Key('drawer_open_arcadia_terminal_btn'),
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: () {
+                      unawaited(
+                        showArcadiaTerminalDialog(
+                          context,
+                          characterId: character.id,
+                          accentColor: character.accentColor,
+                          onStateChanged: () => unawaited(
+                            ref
+                                .read(chatSessionProvider(character.id).notifier)
+                                .refreshRemoteSession(),
+                          ),
+                        ),
+                      );
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.explore_outlined,
+                            color: Color(0xFFF472B6),
+                            size: 21,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '阿卡狄亚终端 · 万界工坊与物品系统',
+                                  style: TextStyle(
+                                    fontSize: 13.2,
+                                    fontWeight: FontWeight.w700,
+                                    color: tokens.primaryText,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  '人物背包 · 兑换中心 · 万界频道 · 实时跟随上游更新',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: tokens.secondaryText,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const Icon(
+                            Icons.chevron_right_rounded,
+                            color: Color(0xFFF472B6),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+
               if (session.remoteChatId != null) ...[
                 Padding(
                   padding: const EdgeInsets.only(bottom: 10),
@@ -2535,6 +2624,7 @@ class SessionControlDrawer extends ConsumerWidget {
                           onSlashCommand: onSlashCommand,
                           onRefreshCardStatus: onRefreshCardStatus,
                           onOpenFullCardStatus: onOpenFullCardStatus,
+                          onCycleWidthPreset: onCycleInspectorWidth,
                         ),
                       ],
                     ),
@@ -2545,8 +2635,20 @@ class SessionControlDrawer extends ConsumerWidget {
       ),
     );
     if (embedded) return panel;
+    final viewW = MediaQuery.sizeOf(context).width;
+    final maxDrawerW = math.max(240.0, viewW - 28.0);
+    final drawerWidth = (dockMode == RightDockTabMode.status
+            ? (viewW * 0.88).clamp(
+                math.min(306.0, maxDrawerW),
+                math.min(560.0, maxDrawerW),
+              )
+            : (viewW * 0.84).clamp(
+                math.min(288.0, maxDrawerW),
+                math.min(396.0, maxDrawerW),
+              ))
+        .toDouble();
     return Drawer(
-      width: (MediaQuery.sizeOf(context).width * 0.84).clamp(288.0, 396.0),
+      width: drawerWidth,
       backgroundColor: Colors.transparent,
       elevation: 0,
       child: panel,

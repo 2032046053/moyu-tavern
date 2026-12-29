@@ -7,6 +7,7 @@ from . import chatgpt_plan, gemini_plan
 from .native_llm import merge_token_usage, native_request, native_chunk, token_count
 from ..core.config import get_settings
 from ..engine.model_context import estimate_messages_tokens, estimate_text_tokens
+from ..engine.preset_engine import is_suspicious_system_prefill
 from ..models.entities import OfficialModel, User
 
 # 模块级上游大模型长连接池（按事件循环隔离，避免高并发反复 TCP/TLS 握手）
@@ -112,12 +113,28 @@ def prepare_cache_aware_payload(
                 str(out_messages[0].get("content") or "")
             )
 
-        # 断点 2：锁定历史对话稳定尾部（跳过末尾最新用户消息及紧邻的动态区 system 消息）
-        hist_tail_idx = len(out_messages) - 2
-        if (
-            hist_tail_idx >= 1
-            and out_messages[hist_tail_idx].get("role") == "system"
-        ):
+        # 断点 2：锁定历史对话稳定尾部（跳过末尾动态 system / 降级 [System Note]、末尾 prefill 与最新用户消息）
+        def _is_sys_or_note(msg: Dict[str, Any]) -> bool:
+            r = msg.get("role")
+            if r == "system":
+                return True
+            if r == "user":
+                c = msg.get("content")
+                return isinstance(c, str) and c.startswith("[System Note]\n")
+            return False
+
+        hist_tail_idx = len(out_messages) - 1
+        while hist_tail_idx >= 1 and out_messages[hist_tail_idx].get("role") == "assistant":
+            # 若末尾为尾部 assistant prefill（后面没有 user），先跳过它
+            if any(m.get("role") == "user" for m in out_messages[:hist_tail_idx]):
+                hist_tail_idx -= 1
+            else:
+                break
+        while hist_tail_idx >= 1 and _is_sys_or_note(out_messages[hist_tail_idx]):
+            hist_tail_idx -= 1
+        # 再退回一条（跳过最新真实 user 发言，落到上一轮稳定历史消息上）
+        hist_tail_idx -= 1
+        while hist_tail_idx >= 1 and _is_sys_or_note(out_messages[hist_tail_idx]):
             hist_tail_idx -= 1
         if hist_tail_idx >= 2:
             out_messages[hist_tail_idx]["content"] = _wrap_ephemeral_cache_block(
@@ -176,9 +193,13 @@ def prepare_cache_aware_payload(
         except (TypeError, ValueError):
             pass
 
-    # 插件尾部预填充（Assistant Prefill）：在末位不是 assistant 时自动追加预填充引导句
+    # 插件尾部预填充（Assistant Prefill）：在末位不是 assistant 时自动追加预填充引导句（过滤误抓的系统状态块）
     prefill_text = str(samp.get("assistant_prefill") or "")
-    if prefill_text.strip() and (not out_messages or out_messages[-1].get("role") != "assistant"):
+    if (
+        prefill_text.strip()
+        and not is_suspicious_system_prefill(prefill_text)
+        and (not out_messages or out_messages[-1].get("role") != "assistant")
+    ):
         out_messages.append({"role": "assistant", "content": prefill_text})
 
     # 插件会话编号（SESSION-ID：固定保留前缀缓存 / 每轮随机防粘性路由）

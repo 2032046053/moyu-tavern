@@ -1,12 +1,14 @@
 import 'package:flutter/material.dart';
 
-import 'plugin_sandbox_view.dart' show PluginFloatingBallMeta;
+import 'plugin_sandbox_view.dart'
+    show PluginFloatingBallMeta, PluginSandboxController;
 
 Widget buildPluginSandboxView({
   required String sandboxUrl,
   bool isVisible = true,
   int chatRevision = 0,
   String activePresetId = '',
+  PluginSandboxController? controller,
   VoidCallback? onStateSynced,
   ValueChanged<String>? onSlashCommand,
   VoidCallback? onChatMutated,

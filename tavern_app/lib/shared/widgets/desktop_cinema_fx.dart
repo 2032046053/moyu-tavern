@@ -2098,12 +2098,18 @@ class DesktopResizableSplitHandle extends StatefulWidget {
     required this.secondaryColor,
     required this.onDragDelta,
     required this.onDoubleTapReset,
+    this.tooltip = '左右拖动调节立绘舞台宽度（双击恢复默认比例）',
+    this.onDragStart,
+    this.onDragEnd,
   });
 
   final Color accentColor;
   final Color secondaryColor;
   final ValueChanged<double> onDragDelta;
   final VoidCallback onDoubleTapReset;
+  final String tooltip;
+  final VoidCallback? onDragStart;
+  final VoidCallback? onDragEnd;
 
   @override
   State<DesktopResizableSplitHandle> createState() =>
@@ -2116,10 +2122,22 @@ class _DesktopResizableSplitHandleState
   bool _dragging = false;
 
   @override
+  void dispose() {
+    if (_dragging) {
+      _dragging = false;
+      final onEnd = widget.onDragEnd;
+      if (onEnd != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => onEnd());
+      }
+    }
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final active = _hovered || _dragging;
     return Tooltip(
-      message: '左右拖动调节立绘舞台宽度（双击恢复默认比例）',
+      message: widget.tooltip,
       waitDuration: const Duration(milliseconds: 500),
       child: MouseRegion(
         cursor: SystemMouseCursors.resizeColumn,
@@ -2128,10 +2146,19 @@ class _DesktopResizableSplitHandleState
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onDoubleTap: widget.onDoubleTapReset,
-          onHorizontalDragStart: (_) => setState(() => _dragging = true),
+          onHorizontalDragStart: (_) {
+            setState(() => _dragging = true);
+            widget.onDragStart?.call();
+          },
           onHorizontalDragUpdate: (d) => widget.onDragDelta(d.delta.dx),
-          onHorizontalDragEnd: (_) => setState(() => _dragging = false),
-          onHorizontalDragCancel: () => setState(() => _dragging = false),
+          onHorizontalDragEnd: (_) {
+            setState(() => _dragging = false);
+            widget.onDragEnd?.call();
+          },
+          onHorizontalDragCancel: () {
+            setState(() => _dragging = false);
+            widget.onDragEnd?.call();
+          },
           child: SizedBox(
             width: 14,
             child: Center(

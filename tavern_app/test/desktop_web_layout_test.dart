@@ -343,7 +343,12 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(DesktopThemePaletteChip), findsWidgets);
-      expect(find.byType(DesktopResizableSplitHandle), findsOneWidget);
+      expect(find.byType(DesktopResizableSplitHandle), findsNWidgets(2));
+      expect(find.byKey(const Key('desktop_chat_split_handle')), findsOneWidget);
+      expect(
+        find.byKey(const Key('desktop_inspector_split_handle')),
+        findsOneWidget,
+      );
       expect(find.byKey(const Key('desktop_cinema_focus_btn')), findsOneWidget);
       expect(find.byKey(const Key('desktop_pure_portrait_btn')), findsOneWidget);
       expect(
@@ -351,9 +356,13 @@ void main() {
         findsOneWidget,
       );
 
-      // 拖拽分栏手柄动态拉宽立绘舞台，验证无布局异常
+      // 拖拽左翼与右翼分栏手柄动态拉宽立绘舞台与右侧工具栏，验证无布局异常
       final splitHandle = find.byKey(const Key('desktop_chat_split_handle'));
       await tester.drag(splitHandle, const Offset(48, 0));
+      await tester.pumpAndSettle();
+      final rightHandle =
+          find.byKey(const Key('desktop_inspector_split_handle'));
+      await tester.drag(rightHandle, const Offset(-96, 0));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
 

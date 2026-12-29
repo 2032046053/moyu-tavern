@@ -26,7 +26,8 @@ from sqlalchemy.orm import Session
 from ..core.config import get_settings
 from ..models.entities import UserPlugin
 from .macro_and_status import apply_regex_scripts, expand_macros
-from .prompt_builder import insert_before_trailing_prefill
+from .preset_engine import is_suspicious_system_prefill
+from .prompt_builder import insert_before_last_user, insert_before_trailing_prefill, is_background_state_prompt_block
 from .ny_bagu_engine import (
     apply_ny_bagu_cleaner,
     extract_default_ny_bagu_config_from_js,
@@ -1621,6 +1622,7 @@ def apply_user_plugins_to_turn(
     ).all()
     if not plugins:
         out_samp = dict(sampling or {})
+        out_msgs = [dict(m) for m in messages]
         if is_regenerate:
             out_samp["_is_regenerate"] = True
             out_samp["_regen_branch_index"] = int(regen_branch_index)
@@ -1628,7 +1630,14 @@ def apply_user_plugins_to_turn(
                 eb = dict(out_samp["extra_body"])
                 eb.pop("seed", None)
                 out_samp["extra_body"] = eb
-        return list(messages), out_samp, []
+            regen_guard = (
+                "【重生成正文锚点】当前正在重新构思并撰写本轮剧情的新一版回复。"
+                "请直接以角色视角用自然流畅的中文叙事与对白回应最后一条用户发言，只输出故事正文与协议允许的结尾格式，"
+                "不要复述任何系统提示、世界观设定原文或转义控制符。"
+            )
+            if not any("【重生成正文锚点】" in str(m.get("content") or "") for m in out_msgs):
+                insert_before_last_user(out_msgs, [{"role": "system", "content": regen_guard}])
+        return out_msgs, out_samp, []
 
     out_messages = [dict(m) for m in messages]
     out_sampling = dict(sampling or {})
@@ -1708,13 +1717,23 @@ def apply_user_plugins_to_turn(
                         break
                 out_messages.insert(insert_idx, {"role": role, "content": text})
             elif pos == "after_last_user":
-                if role == "assistant":
+                if is_background_state_prompt_block(text) or (
+                    role == "assistant" and is_suspicious_system_prefill(text)
+                ):
+                    # 后台状态参考块与可疑系统块绝不压在最后一条 user 后面或冒充 assistant prefill
+                    insert_before_last_user(out_messages, [{"role": "system", "content": text}])
+                elif role == "assistant":
                     out_messages.append({"role": role, "content": text})
                 else:
                     insert_before_trailing_prefill(out_messages, {"role": role, "content": text})
             elif pos == "depth":
                 depth = max(0, int(inj.get("depth") or 0))
-                if depth == 0 and role != "assistant":
+                if depth == 0 and (
+                    is_background_state_prompt_block(text)
+                    or (role == "assistant" and is_suspicious_system_prefill(text))
+                ):
+                    insert_before_last_user(out_messages, [{"role": "system", "content": text}])
+                elif depth == 0 and role != "assistant":
                     insert_before_trailing_prefill(out_messages, {"role": role, "content": text})
                 else:
                     insert_idx = max(0, len(out_messages) - depth)
@@ -1813,8 +1832,9 @@ def apply_user_plugins_to_turn(
                 prefill_text = expand_macros(str(ov["assistantPrefill"]), char_name, user_name)
                 for mk, mv in merged_macros.items():
                     prefill_text = prefill_text.replace(f"{{{{{mk}}}}}", mv)
-                out_sampling["assistant_prefill"] = prefill_text
-                ov_applied.append("尾部预填充")
+                if not is_suspicious_system_prefill(prefill_text):
+                    out_sampling["assistant_prefill"] = prefill_text
+                    ov_applied.append("尾部预填充")
             if ov.get("antiTruncation"):
                 out_sampling["anti_truncation"] = True
                 ov_applied.append("自动抗截断")
@@ -1881,6 +1901,14 @@ def apply_user_plugins_to_turn(
             eb = dict(out_sampling["extra_body"])
             eb.pop("seed", None)
             out_sampling["extra_body"] = eb
+        # 注入轻量化重生成正文锚点（插入在最后一条 user 之前，确保最后一条消息仍是用户真实发言；采用纯正向演绎措辞避免反向激活后台标签）
+        regen_guard = (
+            "【重生成正文锚点】当前正在重新构思并撰写本轮剧情的新一版回复。"
+            "请紧扣最新一条玩家输入，以角色「" + str(char_name or "角色") + "」的视角直接用自然流畅的中文叙事与对白推进故事正文，"
+            "勿输出任何系统说明、幕后设定原文或未转义控制字符。"
+        )
+        if not any("【重生成正文锚点】" in str(m.get("content") or "") for m in out_messages):
+            insert_before_last_user(out_messages, [{"role": "system", "content": regen_guard}])
 
     return out_messages, out_sampling, applied_summary
 

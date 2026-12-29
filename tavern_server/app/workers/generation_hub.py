@@ -12,7 +12,9 @@ import uuid
 from ..core.database import SessionLocal
 from ..engine.macro_and_status import (
     apply_regex_scripts,
+    detect_preset_or_prompt_leak,
     extract_clean_reply_and_status,
+    sanitize_leaked_preset_blocks_for_display,
     strip_partial_blocks_for_display,
 )
 from ..engine.ny_bagu_engine import (
@@ -21,6 +23,7 @@ from ..engine.ny_bagu_engine import (
     run_ny_bagu_pipeline,
 )
 from ..engine.model_context import estimate_messages_tokens, estimate_text_tokens
+from ..engine.prompt_builder import insert_before_last_user
 from ..models.entities import ChatMessageEntity, ChatSession, OfficialModel, User, WalletHold, WalletTransaction
 from ..services.admin_ops import check_user_daily_spend_limit, record_system_error
 from ..services.wallet_holds import reserve, release_hold
@@ -552,6 +555,7 @@ class GenerationHub:
                 target_model: Optional[OfficialModelSnapshot],
                 *,
                 override_messages: Optional[List[Dict[str, str]]] = None,
+                override_sampling: Optional[Dict[str, Any]] = None,
                 override_usage: Optional[Dict[str, Any]] = None,
                 dedupe_tail_prefix: bool = False,
             ) -> None:
@@ -563,7 +567,7 @@ class GenerationHub:
                 async for raw_delta in stream_llm_completion(
                     messages=override_messages if override_messages is not None else prompt_messages,
                     temperature=temperature,
-                    sampling=sampling,
+                    sampling=override_sampling if override_sampling is not None else sampling,
                     user=user_snapshot,
                     official_model=target_model,
                     usage_out=override_usage if override_usage is not None else usage_out,
@@ -636,6 +640,87 @@ class GenerationHub:
                     else:
                         raise
 
+                # 预设/后台上下文泄漏自动纠偏：若模型（尤其重生成时）误把预设原文或后台系统块当作正文输出，
+                # 立刻剥离末尾可疑预填充、换新 session_id 并插入正向纠偏指令至最后一条 user 之前自动重生成 1 次；
+                # 若纠偏失败、输出为空或再次泄漏，绝不回滚脏预设落库或扣费，直接转入报错流释放预占余额。
+                effective_prompt_messages = prompt_messages
+                leak_reason = (
+                    detect_preset_or_prompt_leak(task_state.raw_buffer, prompt_messages)
+                    if (not task_state.aborted and not usage_out.get("is_demo"))
+                    else None
+                )
+                if leak_reason:
+                    await asyncio.to_thread(
+                        record_system_error,
+                        message=f"检测到回复疑似预设/后台上下文泄漏（{leak_reason}），已自动触发纠偏重生成",
+                        source="preset_leak_retry",
+                        user_id=user_id,
+                        model_name=active_target_model.model_name if active_target_model else "",
+                    )
+                    retry_messages = [dict(m) for m in prompt_messages]
+                    # 剥离可能带偏模型的末尾 assistant 预填充块（仅移除最后一条 user 之后的 assistant）
+                    last_u_idx = max(
+                        (i for i, m in enumerate(retry_messages) if m.get("role") == "user"),
+                        default=-1,
+                    )
+                    while (
+                        last_u_idx != -1
+                        and len(retry_messages) - 1 > last_u_idx
+                        and retry_messages[-1].get("role") == "assistant"
+                    ):
+                        retry_messages.pop()
+                    insert_before_last_user(
+                        retry_messages,
+                        [
+                            {
+                                "role": "system",
+                                "content": (
+                                    f"【正文纠偏指令】上一版草稿偏离了剧情正文格式（误输出了系统背景设定）。"
+                                    f"本轮请直接以「{char_name}」的身份用自然流畅的中文叙事与对白回应最新一条玩家发言，"
+                                    f"只输出故事正文，不要复述任何系统说明、幕后设定原文或未转义控制符。"
+                                ),
+                            }
+                        ],
+                    )
+                    retry_sampling = dict(sampling or {})
+                    retry_sampling.pop("assistant_prefill", None)
+                    retry_sampling["_is_regenerate"] = True
+                    retry_sampling["session_id"] = "moyu_fix_" + uuid.uuid4().hex[:24]
+                    if isinstance(retry_sampling.get("extra_body"), dict) and "seed" in retry_sampling["extra_body"]:
+                        eb_fix = dict(retry_sampling["extra_body"])
+                        eb_fix.pop("seed", None)
+                        retry_sampling["extra_body"] = eb_fix
+
+                    task_state.raw_buffer = ""
+                    task_state.display_text = ""
+                    prev_len = 0
+                    emitted_any = False
+                    await self._broadcast(task_state, "snapshot", {"content": ""})
+                    retry_usage: Dict[str, Any] = {}
+                    try:
+                        await _consume_upstream(
+                            active_target_model,
+                            override_messages=retry_messages,
+                            override_sampling=retry_sampling,
+                            override_usage=retry_usage,
+                        )
+                    except Exception as retry_exc:
+                        raise RuntimeError(
+                            f"检测到预设内容异常输出，自动纠偏重试时上游报错：{retry_exc}"
+                        ) from retry_exc
+
+                    if not task_state.raw_buffer.strip():
+                        raise RuntimeError("检测到预设内容异常输出，自动纠偏后返回空内容，请点击重新生成（本次未扣费）")
+                    second_leak = detect_preset_or_prompt_leak(task_state.raw_buffer, retry_messages)
+                    if second_leak:
+                        raise RuntimeError(
+                            f"模型连续两次误输出预设/后台内容（{second_leak}），已拦截防污染历史，请点击重新生成或切换模型（本次未扣费）"
+                        )
+                    effective_prompt_messages = retry_messages
+                    if retry_usage:
+                        usage_out.clear()
+                        usage_out.update(retry_usage)
+
                 # 插件开启「自动抗截断」且上游触发 length / max_tokens 时，无缝续接一次并合并用量
                 if (
                     bool((sampling or {}).get("anti_truncation", False))
@@ -644,7 +729,7 @@ class GenerationHub:
                     and str(usage_out.get("finish_reason") or "").strip().lower() in ("length", "max_tokens")
                 ):
                     cont_messages = [
-                        *prompt_messages,
+                        *effective_prompt_messages,
                         {"role": "assistant", "content": task_state.raw_buffer},
                         {
                             "role": "user",
@@ -702,6 +787,11 @@ class GenerationHub:
                 default_location=default_location,
                 fallback_affinity=fallback_affinity,
             )
+            sanitized_prose = sanitize_leaked_preset_blocks_for_display(clean_prose, streaming=False)
+            if sanitized_prose != clean_prose:
+                if not sanitized_prose.strip() and not parsed_status:
+                    raise RuntimeError("模型输出仅包含后台预设标签、缺少有效正文，已拦截防污染历史，请点击重新生成（本次未扣费）")
+                clean_prose = sanitized_prose
             if not enable_status_bar:
                 parsed_status = None
             branch_seed_key = f"{task_state.message_id}:b{task_state.branch_index}"
@@ -906,7 +996,7 @@ class GenerationHub:
                             db=finish_db,
                             user=fresh_user,
                             official_model=model_snapshot,
-                            prompt_messages=prompt_messages,
+                            prompt_messages=effective_prompt_messages,
                             raw_completion=task_state.raw_buffer,
                             usage_out=usage_out,
                             commit=False,

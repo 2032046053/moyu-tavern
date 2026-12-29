@@ -37,6 +37,8 @@ from ..engine.macro_and_status import (
     extract_clean_reply_and_status,
     extract_inline_image_prompt,
     normalize_choice_blocks_for_display,
+    detect_preset_or_prompt_leak,
+    sanitize_leaked_preset_blocks_for_display,
 )
 from ..engine.memory_vault import (
     normalize_memory_aux_config,
@@ -57,7 +59,12 @@ from ..engine.plugin_engine import (
     capture_dynamic_plugin_injections_snapshot,
     collect_user_plugin_postprocessors,
 )
-from ..engine.preset_engine import get_default_preset_dict, normalize_prompts, normalize_sampling
+from ..engine.preset_engine import (
+    get_default_preset_dict,
+    is_suspicious_system_prefill,
+    normalize_prompts,
+    normalize_sampling,
+)
 from ..engine.session_worldbooks import (
     _build_session_worldbooks_payload,
     _collect_candidate_lore_entries,
@@ -114,6 +121,7 @@ from ..services.rolling_memory import rolling_memory
 from ..services.wallet_holds import reserve, release_hold, recover_expired
 from ..services.wallet_holds import estimate_request_cost
 from ..services import chatgpt_plan, gemini_plan
+from ..services.arcadia_service import format_arcadia_for_prompt
 from ..services.llm_client import resolve_llm_credentials, stream_llm_completion, transcribe_voice_bytes
 from ..workers.generation_hub import OfficialModelSnapshot, generation_hub
 
@@ -615,7 +623,11 @@ def _append_prefill_to_local_messages(
 ) -> List[Dict[str, str]]:
     out = list(messages)
     prefill = str((sampling or {}).get("assistant_prefill") or "")
-    if prefill.strip() and (not out or out[-1].get("role") != "assistant"):
+    if (
+        prefill.strip()
+        and not is_suspicious_system_prefill(prefill)
+        and (not out or out[-1].get("role") != "assistant")
+    ):
         out.append({"role": "assistant", "content": prefill})
     return out
 
@@ -839,6 +851,7 @@ def _build_turn_prompt(
     preset_id, preset_name, preset = _resolve_session_preset(db, user, session)
     player, description, depth = _player_identity(db, user, session)
     config = normalize_compiler_config(session.context_compiler_config_json)
+    # 先基于真实历史计算归档边界 count，再在传给模型的活跃历史副本中按需补重生成占位 user，绝不污染归档计数！
     opts, count, summary = _archive(db, session, history, False, config=config)
 
     # 原生结构化记忆库（五种召回模式 + 紧凑正文窗口 + 插件预算预留）
@@ -899,6 +912,16 @@ def _build_turn_prompt(
             norm_mvu = normalize_mvu_state({}, init_data=init_mvu)
             effective_mvu_json = json.dumps(norm_mvu, ensure_ascii=False)
             session.mvu_state_json = effective_mvu_json
+    arc_static, arc_dynamic = format_arcadia_for_prompt(getattr(session, "arcadia_state_json", "{}"))
+    prompt_active_history = list(history[count:])
+    if is_regenerate and (not prompt_active_history or prompt_active_history[-1].get("role") != "user"):
+        # 防止重生成开场白（history 为空）或删消息后末尾非 user 时，发给模型的末尾全为 system 预设块而诱导模型复读预设
+        prompt_active_history.append(
+            {
+                "role": "user",
+                "content": f"（请以「{character.name}」的身份，自然演绎或重新书写本轮剧情正文。）",
+            }
+        )
     messages = _bounded_messages(
         budget, preset,
         **_macro_times(rows),
@@ -913,7 +936,7 @@ def _build_turn_prompt(
         initial_location=current_location,
         current_affinity=affinity,
         candidate_lore_entries=lore,
-        history=history[count:],
+        history=prompt_active_history,
         archived_history=history[:count],
         keep_status=opts.keepStatus,
         regex_rules=opts.regexRules,
@@ -932,6 +955,8 @@ def _build_turn_prompt(
         mvu_state_json=effective_mvu_json,
         vault_static_memory=str(vault_res.get("staticText") or ""),
         vault_dynamic_memory=str(vault_res.get("dynamicText") or ""),
+        arcadia_static_memory=arc_static,
+        arcadia_dynamic_memory=arc_dynamic,
         compact_keep_messages=compact_keep,
         reserve_plugin_tokens=reserve_plugin_tok,
         agent_selected_keys=agent_sel_keys,
@@ -1791,6 +1816,7 @@ def get_or_create_chat_session(
     else:
         preview_vault = {"staticText": "", "dynamicText": "", "hits": [], "effectiveMode": mdb_cfg["recallMode"]}
 
+    preview_arc_static, preview_arc_dynamic = format_arcadia_for_prompt(getattr(session, "arcadia_state_json", "{}"))
     preview_prompt = _bounded_messages(budget, preset_dict, zone_usage=zone_usage, preview_only=True,
         **_macro_times(msgs),
         compiler_config=session.context_compiler_config_json,
@@ -1816,6 +1842,8 @@ def get_or_create_chat_session(
         max_context_chars=budget["maxContextChars"],
         vault_static_memory=str(preview_vault.get("staticText") or ""),
         vault_dynamic_memory=str(preview_vault.get("dynamicText") or ""),
+        arcadia_static_memory=preview_arc_static,
+        arcadia_dynamic_memory=preview_arc_dynamic,
         compact_keep_messages=(
             int(mdb_cfg["compactKeepRecentMessages"])
             if mdb_cfg.get("compactContextEnabled")
@@ -2769,6 +2797,13 @@ def commit_local_chat_reply(
             default_location=character.initial_location,
             fallback_affinity=fallback_aff,
         )
+        local_leak_reason = detect_preset_or_prompt_leak(raw_content)
+        sanitized_local = sanitize_leaked_preset_blocks_for_display(clean_prose, streaming=False)
+        if local_leak_reason and not sanitized_local:
+            clean_prose = "（检测到模型本轮误输出了后台预设标签，已自动拦截，请点击重新生成。）"
+        elif sanitized_local != clean_prose:
+            # 若原文本经剥离后变为空串，绝不把未剥离的脏预设块原样回落落库
+            clean_prose = sanitized_local or "（检测到模型本轮仅输出后台标签，已拦截，请点击重新生成。）"
         if not character.enable_status_bar:
             parsed_status = None
         branch_seed_key = f"{message_id}:b{max(0, int(req.branchIndex))}"

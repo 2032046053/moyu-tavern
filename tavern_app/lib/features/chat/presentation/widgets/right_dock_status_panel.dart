@@ -5,11 +5,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/network/tavern_api_client.dart';
 import '../../../../core/theme/tavern_theme.dart';
+import '../../../arcadia/presentation/arcadia_terminal_view.dart';
 import '../../../plugins/domain/tavern_plugin.dart';
 import '../../../plugins/presentation/plugin_controller.dart';
 import '../../../plugins/presentation/plugin_detail_sheet.dart';
 import '../../../plugins/presentation/widgets/floating_plugin_overlay.dart';
 import '../../../plugins/presentation/widgets/plugin_sandbox_view.dart';
+import '../../../plugins/presentation/widgets/task_hall_panel.dart';
 import '../../../presets/presentation/preset_controller.dart';
 import '../chat_controller.dart';
 import 'card_status_hud_sheet.dart';
@@ -349,6 +351,7 @@ class RightDockStatusPanel extends ConsumerStatefulWidget {
     this.onSlashCommand,
     this.onRefreshCardStatus,
     this.onOpenFullCardStatus,
+    this.onCycleWidthPreset,
   });
 
   final String characterId;
@@ -359,18 +362,48 @@ class RightDockStatusPanel extends ConsumerStatefulWidget {
   final ValueChanged<String>? onSlashCommand;
   final VoidCallback? onRefreshCardStatus;
   final VoidCallback? onOpenFullCardStatus;
+  final VoidCallback? onCycleWidthPreset;
 
   @override
   ConsumerState<RightDockStatusPanel> createState() =>
       _RightDockStatusPanelState();
 }
 
+enum _DockOverlayMode { none, taskHall, arcadia }
+
 class _RightDockStatusPanelState extends ConsumerState<RightDockStatusPanel> {
   final List<String> _mountedSourceIds = <String>[];
   final Map<String, int> _reloadNonceBySource = <String, int>{};
+  final Map<String, PluginSandboxController> _sandboxControllers =
+      <String, PluginSandboxController>{};
+  _DockOverlayMode _overlayMode = _DockOverlayMode.none;
+  int _arcadiaRefreshNonce = 0;
+
+  bool get _showTaskHall => _overlayMode == _DockOverlayMode.taskHall;
+  bool get _showArcadia => _overlayMode == _DockOverlayMode.arcadia;
 
   bool get _isWidgetTest =>
       WidgetsBinding.instance.runtimeType.toString().contains('TestWidgets');
+
+  PluginSandboxController _controllerFor(String sourceId) {
+    return _sandboxControllers.putIfAbsent(
+      sourceId,
+      () => PluginSandboxController(),
+    );
+  }
+
+  void _disposeControllers() {
+    for (final c in _sandboxControllers.values) {
+      c.dispose();
+    }
+    _sandboxControllers.clear();
+  }
+
+  @override
+  void dispose() {
+    _disposeControllers();
+    super.dispose();
+  }
 
   @override
   void didUpdateWidget(covariant RightDockStatusPanel oldWidget) {
@@ -379,13 +412,16 @@ class _RightDockStatusPanelState extends ConsumerState<RightDockStatusPanel> {
       // 切换角色会话时重置保活池，防止旧角色的状态栏沙盒状态串台
       _mountedSourceIds.clear();
       _reloadNonceBySource.clear();
+      _disposeControllers();
+      _overlayMode = _DockOverlayMode.none;
     }
   }
 
   void _markMounted(String sourceId) {
     if (_mountedSourceIds.contains(sourceId)) return;
     if (_mountedSourceIds.length >= 5) {
-      _mountedSourceIds.removeAt(0);
+      final evicted = _mountedSourceIds.removeAt(0);
+      _sandboxControllers.remove(evicted)?.dispose();
     }
     _mountedSourceIds.add(sourceId);
   }
@@ -444,7 +480,116 @@ class _RightDockStatusPanelState extends ConsumerState<RightDockStatusPanel> {
     }
   }
 
+  RightDockStatusSource? _findPreferredStatusSandboxSource() {
+    final sandboxSources = widget.sources
+        .where((s) => s.kind == RightDockStatusSourceKind.pluginSandbox)
+        .toList();
+    if (sandboxSources.isEmpty) return null;
+    final selectedId = ref.read(rightDockSelectedSourceProvider);
+    final selectedMatch = sandboxSources
+        .where((s) => s.id == selectedId)
+        .cast<RightDockStatusSource?>()
+        .firstOrNull;
+    if (selectedMatch != null &&
+        selectedMatch.plugin != null &&
+        _looksLikeStatusPlugin(selectedMatch.plugin!)) {
+      return selectedMatch;
+    }
+    for (final s in sandboxSources) {
+      if (s.plugin != null && _looksLikeStatusPlugin(s.plugin!)) {
+        return s;
+      }
+    }
+    return selectedMatch ?? sandboxSources.first;
+  }
+
+  void _applyTaskHallItemToStatus(TaskHallItem item) {
+    final target = _findPreferredStatusSandboxSource();
+    if (target == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(
+                '已复制《${item.title}》，请粘贴到状态栏任务补充要求',
+                style: const TextStyle(fontSize: 12.5),
+              ),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+      }
+      return;
+    }
+    ref.read(rightDockSelectedSourceProvider.notifier).state = target.id;
+    setState(() {
+      _overlayMode = _DockOverlayMode.none;
+      _markMounted(target.id);
+    });
+    final ctrl = _controllerFor(target.id);
+    final payload = <String, dynamic>{
+      'type': 'task_hall_apply',
+      'title': item.title,
+      'category': item.category,
+      'kind': item.kind,
+      'content': item.content,
+    };
+    // 通过三端沙盒就绪队列精确下发一次（若首次挂载未就绪会自动暂存并在 ready 后 flush，绝不重复拼接）
+    ctrl.postMessage(payload);
+    if (mounted) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              '已将《${item.title}》发送至「${target.title}」（同时已复制到剪贴板）',
+              style: const TextStyle(fontSize: 12.2),
+            ),
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 2),
+          ),
+        );
+    }
+  }
+
   void _openExpandedModal(RightDockStatusSource active) {
+    if (_showArcadia) {
+      unawaited(() async {
+        await showArcadiaTerminalDialog(
+          context,
+          characterId: widget.characterId,
+          accentColor: widget.accentColor,
+          onStateChanged: () {
+            if (mounted) {
+              setState(() => _arcadiaRefreshNonce += 1);
+            }
+            unawaited(
+              ref
+                  .read(chatSessionProvider(widget.characterId).notifier)
+                  .refreshRemoteSession(),
+            );
+          },
+        );
+        if (mounted) {
+          setState(() => _arcadiaRefreshNonce += 1);
+        }
+      }());
+      return;
+    }
+    if (_showTaskHall) {
+      unawaited(
+        showTaskHallDialog(
+          context,
+          characterId: widget.characterId,
+          accentColor: widget.accentColor,
+          hasTargetStatusSandbox: _findPreferredStatusSandboxSource() != null,
+          onApplyToStatusSandbox: _applyTaskHallItemToStatus,
+          onWorldbookImported: () =>
+              unawaited(ref.read(chatSessionProvider(widget.characterId).notifier).refreshRemoteSession()),
+        ),
+      );
+      return;
+    }
     if (active.kind == RightDockStatusSourceKind.pluginSandbox &&
         active.plugin != null) {
       unawaited(
@@ -477,7 +622,12 @@ class _RightDockStatusPanelState extends ConsumerState<RightDockStatusPanel> {
     }
 
     final validIds = sources.map((s) => s.id).toSet();
-    _mountedSourceIds.removeWhere((id) => !validIds.contains(id));
+    final staleIds =
+        _mountedSourceIds.where((id) => !validIds.contains(id)).toList();
+    for (final stale in staleIds) {
+      _mountedSourceIds.remove(stale);
+      _sandboxControllers.remove(stale)?.dispose();
+    }
 
     final selectedId = ref.watch(rightDockSelectedSourceProvider);
     final activeSource = sources.firstWhere(
@@ -496,173 +646,339 @@ class _RightDockStatusPanelState extends ConsumerState<RightDockStatusPanel> {
     return Column(
       key: const Key('right_dock_status_panel'),
       children: [
-        // 顶部紧凑源切换栏 + 刷新 / 弹出大窗按钮
+        // 顶部紧凑源切换栏 + 原生阿卡狄亚/任务大厅 + 宽屏速切 / 刷新 / 弹出大窗按钮（280px~1080px 全宽度自适应零溢出）
         Padding(
           padding: const EdgeInsets.fromLTRB(10, 4, 8, 6),
-          child: Row(
-            children: [
-              Expanded(
-                child: sources.length == 1
-                    ? Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: widget.accentColor.withOpacityCompat(0.18),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              activeSource.badge,
-                              style: TextStyle(
-                                fontSize: 10.2,
-                                fontWeight: FontWeight.w700,
-                                color: widget.accentColor,
+          child: LayoutBuilder(
+            builder: (context, barBox) {
+              final showQuickLabels = barBox.maxWidth >= 340;
+              return Row(
+                children: [
+                  Expanded(
+                    child: sources.length == 1
+                        ? Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: widget.accentColor.withOpacityCompat(0.18),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  activeSource.badge,
+                                  style: TextStyle(
+                                    fontSize: 10.2,
+                                    fontWeight: FontWeight.w700,
+                                    color: widget.accentColor,
+                                  ),
+                                ),
                               ),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              activeSource.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12.2,
-                                fontWeight: FontWeight.w700,
-                                color: tokens.primaryText,
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  activeSource.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12.2,
+                                    fontWeight: FontWeight.w700,
+                                    color: tokens.primaryText,
+                                  ),
+                                ),
                               ),
-                            ),
-                          ),
-                        ],
-                      )
-                    : SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children: sources.map((src) {
-                            final isSelected = src.id == activeSource.id;
-                            return Padding(
-                              padding: const EdgeInsets.only(right: 6),
-                              child: Material(
-                                type: MaterialType.transparency,
-                                child: InkWell(
-                                  key: Key('right_dock_source_${src.id}'),
-                                  borderRadius: BorderRadius.circular(999),
-                                  onTap: () {
-                                    ref
-                                        .read(
-                                          rightDockSelectedSourceProvider
-                                              .notifier,
-                                        )
-                                        .state = src.id;
-                                    if (src.kind ==
-                                            RightDockStatusSourceKind
-                                                .pluginSandbox &&
-                                        src.plugin != null) {
-                                      final fl =
-                                          ref.read(floatingPluginProvider);
-                                      if (fl.expanded &&
-                                          fl.activePluginId == src.plugin!.id) {
+                            ],
+                          )
+                        : SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: sources.map((src) {
+                                final isSelected =
+                                    _overlayMode == _DockOverlayMode.none &&
+                                        src.id == activeSource.id;
+                                return Padding(
+                                  padding: const EdgeInsets.only(right: 6),
+                                  child: Material(
+                                    type: MaterialType.transparency,
+                                    child: InkWell(
+                                      key: Key('right_dock_source_${src.id}'),
+                                      borderRadius: BorderRadius.circular(999),
+                                      onTap: () {
+                                        if (_overlayMode !=
+                                            _DockOverlayMode.none) {
+                                          setState(() => _overlayMode =
+                                              _DockOverlayMode.none);
+                                        }
                                         ref
                                             .read(
-                                              floatingPluginProvider.notifier,
+                                              rightDockSelectedSourceProvider
+                                                  .notifier,
                                             )
-                                            .minimize();
-                                      }
-                                    }
-                                  },
-                                  child: AnimatedContainer(
-                                    duration: const Duration(milliseconds: 160),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 9,
-                                      vertical: 4.5,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: isSelected
-                                          ? widget.accentColor
-                                              .withOpacityCompat(
-                                              tokens.isDark ? 0.25 : 0.16,
-                                            )
-                                          : tokens.primaryText
-                                              .withOpacityCompat(0.06),
-                                      borderRadius: BorderRadius.circular(999),
-                                      border: Border.all(
-                                        color: isSelected
-                                            ? widget.accentColor
-                                                .withOpacityCompat(0.55)
-                                            : tokens.glassBorder
-                                                .withOpacityCompat(0.65),
-                                      ),
-                                    ),
-                                    child: ConstrainedBox(
-                                      constraints: const BoxConstraints(
-                                        maxWidth: 136,
-                                      ),
-                                      child: Text(
-                                        src.title,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: 11.4,
-                                          fontWeight: isSelected
-                                              ? FontWeight.w700
-                                              : FontWeight.w500,
+                                            .state = src.id;
+                                        if (src.kind ==
+                                                RightDockStatusSourceKind
+                                                    .pluginSandbox &&
+                                            src.plugin != null) {
+                                          final fl =
+                                              ref.read(floatingPluginProvider);
+                                          if (fl.expanded &&
+                                              fl.activePluginId ==
+                                                  src.plugin!.id) {
+                                            ref
+                                                .read(
+                                                  floatingPluginProvider
+                                                      .notifier,
+                                                )
+                                                .minimize();
+                                          }
+                                        }
+                                      },
+                                      child: AnimatedContainer(
+                                        duration:
+                                            const Duration(milliseconds: 160),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 9,
+                                          vertical: 4.5,
+                                        ),
+                                        decoration: BoxDecoration(
                                           color: isSelected
-                                              ? tokens.primaryText
-                                              : tokens.secondaryText,
+                                              ? widget.accentColor
+                                                  .withOpacityCompat(
+                                                  tokens.isDark ? 0.25 : 0.16,
+                                                )
+                                              : tokens.primaryText
+                                                  .withOpacityCompat(0.06),
+                                          borderRadius:
+                                              BorderRadius.circular(999),
+                                          border: Border.all(
+                                            color: isSelected
+                                                ? widget.accentColor
+                                                    .withOpacityCompat(0.55)
+                                                : tokens.glassBorder
+                                                    .withOpacityCompat(0.65),
+                                          ),
+                                        ),
+                                        child: ConstrainedBox(
+                                          constraints: const BoxConstraints(
+                                            maxWidth: 136,
+                                          ),
+                                          child: Text(
+                                            src.title,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 11.4,
+                                              fontWeight: isSelected
+                                                  ? FontWeight.w700
+                                                  : FontWeight.w500,
+                                              color: isSelected
+                                                  ? tokens.primaryText
+                                                  : tokens.secondaryText,
+                                            ),
+                                          ),
                                         ),
                                       ),
                                     ),
                                   ),
-                                ),
+                                );
+                              }).toList(),
+                            ),
+                          ),
+                  ),
+                  const SizedBox(width: 4),
+                  // 原生阿卡狄亚终端快捷切换按钮
+                  Tooltip(
+                    message: '阿卡狄亚终端（人物/物品/万界频道/工坊）',
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: InkWell(
+                        key: const Key('right_dock_arcadia_btn'),
+                        borderRadius: BorderRadius.circular(999),
+                        onTap: () => setState(() {
+                          _overlayMode = _showArcadia
+                              ? _DockOverlayMode.none
+                              : _DockOverlayMode.arcadia;
+                        }),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 160),
+                          padding: EdgeInsets.symmetric(
+                            horizontal: showQuickLabels ? 7 : 6,
+                            vertical: 4.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _showArcadia
+                                ? const Color(0xFFF472B6).withOpacityCompat(
+                                    tokens.isDark ? 0.28 : 0.18,
+                                  )
+                                : tokens.primaryText.withOpacityCompat(0.06),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: _showArcadia
+                                  ? const Color(0xFFF472B6)
+                                      .withOpacityCompat(0.6)
+                                  : tokens.glassBorder.withOpacityCompat(0.65),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.explore_outlined,
+                                size: 13.5,
+                                color: _showArcadia
+                                    ? const Color(0xFFF472B6)
+                                    : tokens.secondaryText,
                               ),
-                            );
-                          }).toList(),
+                              if (showQuickLabels) ...[
+                                const SizedBox(width: 3),
+                                Text(
+                                  '阿卡狄亚',
+                                  style: TextStyle(
+                                    fontSize: 10.6,
+                                    fontWeight: _showArcadia
+                                        ? FontWeight.w700
+                                        : FontWeight.w600,
+                                    color: _showArcadia
+                                        ? tokens.primaryText
+                                        : tokens.secondaryText,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
                         ),
                       ),
-              ),
-              const SizedBox(width: 4),
-              IconButton(
-                key: const Key('right_dock_status_refresh_btn'),
-                tooltip: '刷新状态栏',
-                visualDensity: VisualDensity.compact,
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints.tightFor(
-                  width: 28,
-                  height: 28,
-                ),
-                icon: Icon(
-                  Icons.refresh_rounded,
-                  size: 16,
-                  color: tokens.secondaryText,
-                ),
-                onPressed: () => _refreshActiveSource(activeSource),
-              ),
-              if (activeSource.kind == RightDockStatusSourceKind.pluginSandbox ||
-                  widget.onOpenFullCardStatus != null)
-                IconButton(
-                  key: const Key('right_dock_status_expand_btn'),
-                  tooltip: '放大弹窗查看',
-                  visualDensity: VisualDensity.compact,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints.tightFor(
-                    width: 28,
-                    height: 28,
+                    ),
                   ),
-                  icon: Icon(
-                    Icons.open_in_full_rounded,
-                    size: 15,
-                    color: tokens.secondaryText,
+                  const SizedBox(width: 3),
+                  // 任务大厅快捷切换按钮（原生整合 https://renwu.momoaisite.com/）
+                  Tooltip(
+                    message: '状态栏任务大厅',
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: InkWell(
+                        key: const Key('right_dock_task_hall_btn'),
+                        borderRadius: BorderRadius.circular(999),
+                        onTap: () => setState(() {
+                          _overlayMode = _showTaskHall
+                              ? _DockOverlayMode.none
+                              : _DockOverlayMode.taskHall;
+                        }),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 160),
+                          padding: EdgeInsets.symmetric(
+                            horizontal: showQuickLabels ? 7 : 6,
+                            vertical: 4.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _showTaskHall
+                                ? widget.accentColor.withOpacityCompat(
+                                    tokens.isDark ? 0.28 : 0.18,
+                                  )
+                                : tokens.primaryText.withOpacityCompat(0.06),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: _showTaskHall
+                                  ? widget.accentColor.withOpacityCompat(0.6)
+                                  : tokens.glassBorder.withOpacityCompat(0.65),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.assignment_outlined,
+                                size: 13.5,
+                                color: _showTaskHall
+                                    ? widget.accentColor
+                                    : tokens.secondaryText,
+                              ),
+                              if (showQuickLabels) ...[
+                                const SizedBox(width: 3),
+                                Text(
+                                  '任务',
+                                  style: TextStyle(
+                                    fontSize: 10.6,
+                                    fontWeight: _showTaskHall
+                                        ? FontWeight.w700
+                                        : FontWeight.w600,
+                                    color: _showTaskHall
+                                        ? tokens.primaryText
+                                        : tokens.secondaryText,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                  onPressed: () => _openExpandedModal(activeSource),
-                ),
-            ],
+                  if (widget.onCycleWidthPreset != null)
+                    IconButton(
+                      key: const Key('right_dock_width_preset_btn'),
+                      tooltip: '切换侧栏宽度（也可拖动左边缘自由拉伸）',
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 26,
+                        height: 26,
+                      ),
+                      icon: Icon(
+                        Icons.swap_horiz_rounded,
+                        size: 16,
+                        color: tokens.secondaryText,
+                      ),
+                      onPressed: widget.onCycleWidthPreset,
+                    ),
+                  if (_overlayMode == _DockOverlayMode.none)
+                    IconButton(
+                      key: const Key('right_dock_status_refresh_btn'),
+                      tooltip: '刷新状态栏',
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 26,
+                        height: 26,
+                      ),
+                      icon: Icon(
+                        Icons.refresh_rounded,
+                        size: 15.5,
+                        color: tokens.secondaryText,
+                      ),
+                      onPressed: () => _refreshActiveSource(activeSource),
+                    ),
+                  if (_overlayMode != _DockOverlayMode.none ||
+                      activeSource.kind ==
+                          RightDockStatusSourceKind.pluginSandbox ||
+                      widget.onOpenFullCardStatus != null)
+                    IconButton(
+                      key: const Key('right_dock_status_expand_btn'),
+                      tooltip: _showArcadia
+                          ? '全屏三栏打开阿卡狄亚终端'
+                          : (_showTaskHall ? '大窗打开任务大厅' : '放大弹窗查看'),
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 26,
+                        height: 26,
+                      ),
+                      icon: Icon(
+                        Icons.open_in_full_rounded,
+                        size: 14.5,
+                        color: tokens.secondaryText,
+                      ),
+                      onPressed: () => _openExpandedModal(activeSource),
+                    ),
+                ],
+              );
+            },
           ),
         ),
 
-        // 状态栏内容主体（保活 IndexedStack，切源/切回工具箱绝不重载）
+        // 状态栏内容主体（保活 IndexedStack，切源/切阿卡狄亚/切任务大厅/切回工具箱绝不重载）
         Expanded(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
@@ -678,27 +994,58 @@ class _RightDockStatusPanelState extends ConsumerState<RightDockStatusPanel> {
                   ),
                   borderRadius: BorderRadius.circular(14),
                 ),
-                child: _mountedSourceIds.isEmpty || activeMountedIdx < 0
-                    ? const SizedBox.shrink()
-                    : IndexedStack(
-                        index: activeMountedIdx,
-                        children: _mountedSourceIds.map((srcId) {
-                          final src = sources.firstWhere((s) => s.id == srcId);
-                          final isCurrent = src.id == activeSource.id;
-                          return _buildSourceBody(
-                            context: context,
-                            source: src,
-                            isCurrentVisible:
-                                widget.isPanelVisible && isCurrent,
-                            chatRevision: session.completedAssistantNonce,
-                            activePresetId: session.presetId,
-                            onChatMutated: () {
-                              unawaited(chatCtrl.refreshRemoteSession());
-                              widget.onRefreshCardStatus?.call();
-                            },
-                          );
-                        }).toList(),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Offstage(
+                      offstage: _overlayMode != _DockOverlayMode.none,
+                      child: _mountedSourceIds.isEmpty || activeMountedIdx < 0
+                          ? const SizedBox.shrink()
+                          : IndexedStack(
+                              index: activeMountedIdx,
+                              children: _mountedSourceIds.map((srcId) {
+                                final src =
+                                    sources.firstWhere((s) => s.id == srcId);
+                                final isCurrent =
+                                    _overlayMode == _DockOverlayMode.none &&
+                                        src.id == activeSource.id;
+                                return _buildSourceBody(
+                                  context: context,
+                                  source: src,
+                                  isCurrentVisible:
+                                      widget.isPanelVisible && isCurrent,
+                                  chatRevision: session.completedAssistantNonce,
+                                  activePresetId: session.presetId,
+                                  onChatMutated: () {
+                                    unawaited(chatCtrl.refreshRemoteSession());
+                                    widget.onRefreshCardStatus?.call();
+                                  },
+                                );
+                              }).toList(),
+                            ),
+                    ),
+                    if (_showTaskHall)
+                      TaskHallPanel(
+                        characterId: widget.characterId,
+                        accentColor: widget.accentColor,
+                        compact: true,
+                        hasTargetStatusSandbox:
+                            _findPreferredStatusSandboxSource() != null,
+                        onApplyToStatusSandbox: _applyTaskHallItemToStatus,
+                        onWorldbookImported: () =>
+                            unawaited(chatCtrl.refreshRemoteSession()),
                       ),
+                    if (_showArcadia)
+                      ArcadiaTerminalView(
+                        characterId: widget.characterId,
+                        accentColor: widget.accentColor,
+                        compact: true,
+                        refreshNonce: _arcadiaRefreshNonce,
+                        onStateChanged: () =>
+                            unawaited(chatCtrl.refreshRemoteSession()),
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -785,6 +1132,7 @@ class _RightDockStatusPanelState extends ConsumerState<RightDockStatusPanel> {
       isVisible: isCurrentVisible,
       chatRevision: chatRevision,
       activePresetId: activePresetId,
+      controller: _controllerFor(source.id),
       onStateSynced: () =>
           unawaited(ref.read(pluginCenterProvider.notifier).syncFromServer()),
       onSlashCommand: widget.onSlashCommand,

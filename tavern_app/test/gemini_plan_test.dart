@@ -78,6 +78,18 @@ void main() {
         stripPartialLocalStatusForDisplay('她轻笑了一声。\n<status>{"a":1}</status>'),
         '她轻笑了一声。',
       );
+      expect(
+        stripPartialLocalStatusForDisplay(
+          r'\n\n\n\n<current_event>\n当前主线任务: MQ.Ⅱ\n</current_event>\n<progress>\nPG.183',
+        ),
+        '',
+      );
+      expect(
+        stripPartialLocalStatusForDisplay(
+          '她轻声推开木门。\n<current_event>\n当前主线任务: MQ.Ⅱ\n</current_event>',
+        ),
+        '她轻声推开木门。',
+      );
     });
 
     test('TavernApiClient 在 Gemini 本机模式下正确切换 planKind 与 accessToken', () {

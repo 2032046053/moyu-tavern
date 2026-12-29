@@ -22,6 +22,7 @@ import tempfile
 from dataclasses import dataclass
 from typing import Any, AsyncGenerator, Dict, List, Optional, Sequence
 
+from ..engine.preset_engine import is_suspicious_system_prefill
 from .native_llm import merge_token_usage, token_count
 
 _STREAM_LINE_LIMIT = 4 * 1024 * 1024  # 4 MiB，防止长剧情 JSON 行触发 64 KiB LimitOverrunError
@@ -340,7 +341,11 @@ async def stream(
     eff_messages = list(messages)
     samp = sampling if isinstance(sampling, dict) else {}
     prefill = str(samp.get("assistant_prefill") or "")
-    if prefill.strip() and (not eff_messages or eff_messages[-1].get("role") != "assistant"):
+    if (
+        prefill.strip()
+        and not is_suspicious_system_prefill(prefill)
+        and (not eff_messages or eff_messages[-1].get("role") != "assistant")
+    ):
         eff_messages.append({"role": "assistant", "content": prefill})
     prompt = build_prompt(eff_messages)
     effective_model = plan.model

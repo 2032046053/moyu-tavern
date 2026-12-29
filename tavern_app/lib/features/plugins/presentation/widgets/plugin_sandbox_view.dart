@@ -1,8 +1,50 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'plugin_sandbox_view_stub.dart'
     if (dart.library.io) 'plugin_sandbox_view_io.dart'
     if (dart.library.js_interop) 'plugin_sandbox_view_web.dart' as impl;
+
+/// 宿主向已挂载插件沙盒主动下发桥接指令的控制器（跨 Web iframe / Windows WebView2 / Android WebView 统一通道）
+/// 支持在沙盒尚未就绪时暂存指令并在首次就绪后精确补发一次，避免丢消息或重复投递。
+class PluginSandboxController {
+  final StreamController<Map<String, dynamic>> _streamController =
+      StreamController<Map<String, dynamic>>.broadcast();
+  final List<Map<String, dynamic>> _pendingBeforeAttach =
+      <Map<String, dynamic>>[];
+  bool _disposed = false;
+
+  Stream<Map<String, dynamic>> get messages => _streamController.stream;
+
+  void postMessage(Map<String, dynamic> data) {
+    if (_disposed || _streamController.isClosed) return;
+    final copy = Map<String, dynamic>.from(data);
+    if (!_streamController.hasListener) {
+      if (_pendingBeforeAttach.length >= 16) {
+        _pendingBeforeAttach.removeAt(0);
+      }
+      _pendingBeforeAttach.add(copy);
+      return;
+    }
+    _streamController.add(copy);
+  }
+
+  /// 取出并清空在视图挂载监听前暂存的消息队列（供三端沙盒在 initState / 绑定控制器时读取）
+  List<Map<String, dynamic>> takePending() {
+    if (_pendingBeforeAttach.isEmpty) return const <Map<String, dynamic>>[];
+    final out = List<Map<String, dynamic>>.from(_pendingBeforeAttach);
+    _pendingBeforeAttach.clear();
+    return out;
+  }
+
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _pendingBeforeAttach.clear();
+    unawaited(_streamController.close());
+  }
+}
 
 /// 规范化比较两个插件沙盒 URL 是否指向同一个加载目标：
 /// - 忽略会随 `GET /api/plugins` 刷新而滚动签发的临时鉴权参数 `stoken`，
@@ -82,6 +124,7 @@ class PluginSandboxView extends StatelessWidget {
     this.isVisible = true,
     this.chatRevision = 0,
     this.activePresetId = '',
+    this.controller,
     this.onStateSynced,
     this.onSlashCommand,
     this.onChatMutated,
@@ -93,6 +136,7 @@ class PluginSandboxView extends StatelessWidget {
   final bool isVisible;
   final int chatRevision;
   final String activePresetId;
+  final PluginSandboxController? controller;
   final VoidCallback? onStateSynced;
   final ValueChanged<String>? onSlashCommand;
   final VoidCallback? onChatMutated;
@@ -106,6 +150,7 @@ class PluginSandboxView extends StatelessWidget {
       isVisible: isVisible,
       chatRevision: chatRevision,
       activePresetId: activePresetId,
+      controller: controller,
       onStateSynced: onStateSynced,
       onSlashCommand: onSlashCommand,
       onChatMutated: onChatMutated,

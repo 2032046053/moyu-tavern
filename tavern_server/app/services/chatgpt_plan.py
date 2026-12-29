@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from ..engine.preset_engine import is_suspicious_system_prefill
+
 RESOURCE = "https://api.openai.com/v1"
 ISSUER = "https://auth.openai.com"
 TOKEN_URL = ISSUER + "/api/accounts/oauth/token"
@@ -222,7 +224,11 @@ def request_body(model, messages, sampling=None):
         items.append({"role": "developer" if role == "system" else role, "content": msg["content"]})
     samp = sampling if isinstance(sampling, dict) else {}
     prefill = str(samp.get("assistant_prefill") or "")
-    if prefill.strip() and (not items or items[-1]["role"] != "assistant"):
+    if (
+        prefill.strip()
+        and not is_suspicious_system_prefill(prefill)
+        and (not items or items[-1]["role"] != "assistant")
+    ):
         items.append({"role": "assistant", "content": prefill})
     body = {"model": model, "input": items, "store": False, "stream": True}
     mode = str(samp.get("thinking_mode") or "follow").strip().lower()
