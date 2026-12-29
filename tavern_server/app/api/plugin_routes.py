@@ -2536,7 +2536,7 @@ def _render_sandbox_host_html(
         base_dir = _plugin_storage_path(plugin)
         if base_dir is not None:
             entry_file = (base_dir / entry_js_rel).resolve()
-            if str(entry_file).startswith(str(base_dir.resolve())) and entry_file.is_file():
+            if entry_file.is_relative_to(base_dir.resolve()) and entry_file.is_file():
                 try:
                     st = entry_file.stat()
                     cache_key = (str(entry_file), int(st.st_mtime_ns), int(st.st_size))

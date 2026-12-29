@@ -325,7 +325,7 @@ def _build_session_worldbooks_payload(
     bound_list: List[Dict[str, Any]] = []
     for b in raw_bindings:
         wb = wb_map.get(b["worldbookId"])
-        if not wb:
+        if not wb or (wb.is_private and wb.creator_id != user_id):
             continue
         entries = _get_wb_entries(wb)
         const_cnt, sel_cnt = _count_entry_zones(entries, b["loadMode"])
@@ -434,7 +434,7 @@ def _collect_candidate_lore_entries(
     )
     for b in enabled_bindings:
         wb = wb_map.get(b["worldbookId"])
-        if not wb:
+        if not wb or (wb.is_private and wb.creator_id != session.user_id):
             continue
         try:
             wb_entries = json.loads(wb.entries_json)

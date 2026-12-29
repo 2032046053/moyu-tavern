@@ -1,4 +1,5 @@
 import json
+import re
 import uuid
 import hashlib
 from dataclasses import dataclass
@@ -1188,7 +1189,19 @@ async def _generate_summary(db, current_user, model, messages, *, save_draft=Non
         except Exception:
             raise HTTPException(status_code=502, detail="模型生成摘要失败，原记忆已保留")
         draft, _ = extract_clean_reply_and_status(raw)
-        if not draft.strip():
+        draft = re.sub(
+            r"<(think|thinking|thought|reasoning)\b[^>]*>[\s\S]*?</\1\s*>",
+            "",
+            draft,
+            flags=re.IGNORECASE,
+        )
+        draft = re.sub(
+            r"<(?:think|thinking|thought|reasoning)\b[^>]*>[\s\S]*$",
+            "",
+            draft,
+            flags=re.IGNORECASE,
+        ).strip()
+        if not draft:
             raise HTTPException(status_code=502, detail="模型未返回可用摘要")
         if save_draft is not None:
             save_draft(draft.strip())
@@ -1997,26 +2010,8 @@ def _regenerate_last_reply_sync(
     new_branches = ser_target["branches"] + [""]
     new_branch_idx = len(new_branches) - 1
 
-    # 回滚上一分支写入的 story_state / mvu_state 与插件运行时动态注入，保证每次重生成都基于本轮开始前的纯净基线
-    pre_turn_dyn_inj = _restore_turn_baseline_for_regenerate(
-        db, current_user, session, target_msg
-    )
-
-    prior_msgs = all_msgs[:-1]
+    # 先校验余额与幂等请求认领，再回滚会话状态与插件注入，避免 recover_expired 内部 commit 在 402 报错前误落库回滚状态
     budget = _resolve_context_budget(db, current_user, session)
-    character, group = _reply_speaker(db, current_user, session, character, target_msg)
-    turn = _build_turn_prompt(
-        db,
-        current_user,
-        session,
-        character,
-        prior_msgs,
-        budget,
-        group=group,
-        is_regenerate=True,
-        regen_branch_index=new_branch_idx,
-        dynamic_plugin_injections_override=pre_turn_dyn_inj,
-    )
     official_model = budget["officialModel"]
     if official_model is not None:
         recover_expired(db, current_user.id)
@@ -2033,6 +2028,26 @@ def _regenerate_last_reply_sync(
     receipt, replay = _claim_request(db, chat_id, request_key, fingerprint)
     if replay is not None:
         return replay, None
+
+    # 回滚上一分支写入的 story_state / mvu_state 与插件运行时动态注入，保证每次重生成都基于本轮开始前的纯净基线
+    pre_turn_dyn_inj = _restore_turn_baseline_for_regenerate(
+        db, current_user, session, target_msg
+    )
+
+    prior_msgs = all_msgs[:-1]
+    character, group = _reply_speaker(db, current_user, session, character, target_msg)
+    turn = _build_turn_prompt(
+        db,
+        current_user,
+        session,
+        character,
+        prior_msgs,
+        budget,
+        group=group,
+        is_regenerate=True,
+        regen_branch_index=new_branch_idx,
+        dynamic_plugin_injections_override=pre_turn_dyn_inj,
+    )
     generation_hub.abort_tasks_for_chat(chat_id)
     target_msg.branches_json = json.dumps(new_branches, ensure_ascii=False)
     target_msg.active_branch_index = new_branch_idx
@@ -2879,19 +2894,30 @@ def update_chat_settings(
     if req.disabledLorebookIds is not None:
         session.disabled_lorebooks_json = json.dumps(req.disabledLorebookIds)
     if req.boundWorldbooks is not None:
-        normalized = [
-            {
-                "worldbookId": b.worldbookId,
-                "enabled": b.enabled,
-                "priority": b.priority,
-                "scanDepth": b.scanDepth, "tokenBudget": b.tokenBudget, "recursive": b.recursive,
-                "loadMode": b.loadMode
-                if b.loadMode in ("hybrid", "constant", "selective")
-                else "hybrid",
-            }
-            for b in req.boundWorldbooks
-        ]
-        session.bound_worldbooks_json = json.dumps(normalized, ensure_ascii=False)
+        normalized_settings_wbs = []
+        seen_sw = set()
+        for b in req.boundWorldbooks:
+            wb_id = (b.worldbookId or "").strip()
+            if not wb_id or wb_id in seen_sw:
+                continue
+            wb_row = db.get(WorldbookPackage, wb_id)
+            if not wb_row or (wb_row.is_private and wb_row.creator_id != current_user.id):
+                continue
+            seen_sw.add(wb_id)
+            normalized_settings_wbs.append(
+                {
+                    "worldbookId": wb_id,
+                    "enabled": b.enabled,
+                    "priority": b.priority,
+                    "scanDepth": b.scanDepth,
+                    "tokenBudget": b.tokenBudget,
+                    "recursive": b.recursive,
+                    "loadMode": b.loadMode
+                    if b.loadMode in ("hybrid", "constant", "selective")
+                    else "hybrid",
+                }
+            )
+        session.bound_worldbooks_json = json.dumps(normalized_settings_wbs, ensure_ascii=False)
 
     db.commit()
     budget = _resolve_context_budget(db, current_user, session)
@@ -2933,7 +2959,8 @@ def update_session_worldbooks(
         wb_id = b.worldbookId.strip()
         if not wb_id or wb_id in seen:
             continue
-        if not db.get(WorldbookPackage, wb_id):
+        wb_row = db.get(WorldbookPackage, wb_id)
+        if not wb_row or (wb_row.is_private and wb_row.creator_id != current_user.id):
             continue
         seen.add(wb_id)
         mode = b.loadMode.strip().lower()
@@ -3087,6 +3114,7 @@ def _build_checkpoint_snapshot(
             "activeBranchIndex": m.active_branch_index,
             "status": "done" if m.status == "generating" else m.status,
             "statusDataJson": m.status_data_json,
+            "metaJson": getattr(m, "meta_json", "") or "{}",
             "voiceDurationSec": m.voice_duration_sec,
         }
         for m in msgs
@@ -3106,6 +3134,8 @@ def _build_checkpoint_snapshot(
         "mergedSummary": chat.merged_summary or "",
         "mergedCount": int(chat.merged_count or 0),
         "mergedDigest": chat.merged_digest or "",
+        "storyStateJson": getattr(chat, "story_state_json", "") or "{}",
+        "mvuStateJson": getattr(chat, "mvu_state_json", "") or "{}",
         "messages": serialized_msgs,
     }
     return json.dumps(snap, ensure_ascii=False), preview
@@ -3221,6 +3251,7 @@ def restore_chat_checkpoint(
     generation_hub.forget_payload(chat_id)
     db.execute(delete(ChatMessageEntity).where(ChatMessageEntity.chat_id == chat_id))
     db.execute(delete(ChatRequestReceipt).where(ChatRequestReceipt.chat_id == chat_id))
+    db.execute(delete(ArchivedMemoryBlock).where(ArchivedMemoryBlock.chat_id == chat_id))
 
     restored_entities: List[ChatMessageEntity] = []
     for idx, item in enumerate(snap.get("messages") or [], start=1):
@@ -3232,6 +3263,7 @@ def restore_chat_checkpoint(
             active_branch_index=int(item.get("activeBranchIndex") or 0),
             status=str(item.get("status") or "done"),
             status_data_json=str(item.get("statusDataJson") or ""),
+            meta_json=str(item.get("metaJson") or "{}"),
             voice_duration_sec=item.get("voiceDurationSec"),
         )
         db.add(entity)
@@ -3241,7 +3273,41 @@ def restore_chat_checkpoint(
     chat.merged_summary = str(snap.get("mergedSummary") or "")
     chat.merged_count = int(snap.get("mergedCount") or 0)
     chat.merged_digest = str(snap.get("mergedDigest") or "")
+    if "storyStateJson" in snap:
+        chat.story_state_json = str(snap.get("storyStateJson") or "{}")
+    if "mvuStateJson" in snap:
+        chat.mvu_state_json = str(snap.get("mvuStateJson") or "{}")
+    chat.memory_version = int(chat.memory_version or 0) + 1
     chat.updated_at = datetime.now(timezone.utc)
+    db.flush()
+    # 同步刷新当前活跃世界线的快照，避免读档后世界线导出或切换看到读档前的旧消息
+    try:
+        from ..engine.story_studio import normalize_worldlines_store
+
+        wl_store = normalize_worldlines_store(chat.worldlines_json)
+        active_wl = next(
+            (w for w in wl_store["worldlines"] if w["id"] == wl_store["activeWorldlineId"]),
+            None,
+        )
+        if active_wl is not None:
+            active_wl["messageCount"] = len(restored_entities)
+            active_wl["snapshotMessages"] = [
+                {
+                    "id": e.id,
+                    "seq": e.seq,
+                    "role": e.role,
+                    "branches": json.loads(e.branches_json or '[""]'),
+                    "activeBranchIndex": int(e.active_branch_index or 0),
+                    "status": "done",
+                    "statusDataJson": e.status_data_json or "",
+                    "metaJson": getattr(e, "meta_json", "") or "{}",
+                    "voiceDurationSec": e.voice_duration_sec,
+                }
+                for e in restored_entities
+            ]
+            chat.worldlines_json = json.dumps(wl_store, ensure_ascii=False)
+    except Exception:
+        pass
     db.commit()
     for e in restored_entities:
         db.refresh(e)
@@ -3300,6 +3366,8 @@ def sync_chat_opening_greetings(
     first_msg.branches_json = json.dumps(desired, ensure_ascii=False)
     if first_msg.active_branch_index >= len(desired):
         first_msg.active_branch_index = 0
+    session.memory_version = int(session.memory_version or 0) + 1
+    session.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(first_msg)
     return {"ok": True, "message": _serialize_message(first_msg)}
@@ -3379,12 +3447,13 @@ async def generate_reply_suggestions(
         return {"source": "fallback", "suggestions": fallback}
 
     budget = _resolve_context_budget(db, current_user, session)
-    official_model = budget.get("officialModel")
+    has_oauth_plan = bool(chatgpt_plan.for_user(current_user) or gemini_plan.for_user(current_user))
+    official_model = None if has_oauth_plan else budget.get("officialModel")
     has_custom = bool(
         (getattr(current_user, "custom_llm_base_url", "") or "").strip()
         and (getattr(current_user, "custom_llm_api_key", "") or "").strip()
     )
-    # 若既没有可用官方模型（或余额为 0 且需付费）又没有个人配置，直接秒返本地灵感
+    # 若既没有可用官方模型（或余额为 0 且需付费）又没有个人配置与服务端订阅，直接秒返本地灵感
     if official_model is not None:
         try:
             check_user_daily_spend_limit(db, current_user)
@@ -3396,7 +3465,7 @@ async def generate_reply_suggestions(
         )
         if has_price and float(current_user.wallet_balance or 0.0) <= 0.0:
             return {"source": "fallback", "suggestions": fallback}
-    elif not has_custom:
+    elif not has_custom and not has_oauth_plan:
         return {"source": "fallback", "suggestions": fallback}
 
     player_name, _, _ = _player_identity(db, current_user, session)
@@ -3420,28 +3489,28 @@ async def generate_reply_suggestions(
         },
     ]
 
+    user_id = current_user.id
     user_snapshot = SimpleNamespace(
-        id=current_user.id,
+        id=user_id,
         custom_llm_base_url=getattr(current_user, "custom_llm_base_url", "") or "",
         custom_llm_api_key=getattr(current_user, "custom_llm_api_key", "") or "",
         custom_llm_model=getattr(current_user, "custom_llm_model", "") or "",
     )
     model_snapshot = (
-        SimpleNamespace(
-            id=official_model.id,
-            display_name=official_model.display_name,
-            model_name=official_model.model_name,
-            base_url=official_model.base_url,
-            api_key=official_model.api_key,
-            input_price_per_m=official_model.input_price_per_m,
-            cached_input_price_per_m=official_model.cached_input_price_per_m,
-            output_price_per_m=official_model.output_price_per_m,
-        )
+        OfficialModelSnapshot.from_model(official_model)
         if official_model is not None
         else None
     )
+    request_id = f"sug_{uuid.uuid4().hex[:16]}"
+    held = False
+    if model_snapshot is not None:
+        try:
+            held = reserve(db, user_id, request_id, model_snapshot, prompt, 360)
+        except ValueError:
+            return {"source": "fallback", "suggestions": fallback}
     usage: Dict[str, Any] = {}
     db.close()
+    raw = ""
     try:
         async with asyncio.timeout(15):
             raw = "".join(
@@ -3457,6 +3526,33 @@ async def generate_reply_suggestions(
                     )
                 ]
             )
+        if model_snapshot is not None and raw.strip():
+            with SessionLocal() as settle_db:
+                fresh_user = settle_db.get(User, user_id)
+                if fresh_user is not None:
+                    try:
+                        generation_hub.charge_official_usage(
+                            request_id=request_id,
+                            held=held,
+                            db=settle_db,
+                            user=fresh_user,
+                            official_model=model_snapshot,
+                            prompt_messages=prompt,
+                            raw_completion=raw,
+                            usage_out=usage,
+                            commit=True,
+                        )
+                        held = False
+                    except ValueError:
+                        if held:
+                            release_hold(settle_db, user_id, request_id)
+                            settle_db.commit()
+                            held = False
+        elif held:
+            with SessionLocal() as rel_db:
+                release_hold(rel_db, user_id, request_id)
+                rel_db.commit()
+                held = False
         start = raw.find("[")
         end = raw.rfind("]")
         if start >= 0 and end > start:
@@ -3475,7 +3571,13 @@ async def generate_reply_suggestions(
                 if cleaned:
                     return {"source": "llm", "suggestions": cleaned}
     except Exception:
-        pass
+        if held:
+            try:
+                with SessionLocal() as rel_db:
+                    release_hold(rel_db, user_id, request_id)
+                    rel_db.commit()
+            except Exception:
+                pass
     return {"source": "fallback", "suggestions": fallback}
 
 
@@ -3542,7 +3644,13 @@ def estimate_chat_request_cost(
             "canAfford": True,
         }
 
-    cost = estimate_request_cost(official_model, estimated_input_tokens, max_output)
+    user_discount = float(getattr(current_user, "discount_rate", 1.0) or 1.0)
+    cost = estimate_request_cost(
+        official_model,
+        estimated_input_tokens,
+        max_output,
+        discount_rate=user_discount,
+    )
     return {
         "isMetered": True,
         "channelMode": "official",

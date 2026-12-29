@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../core/theme/tavern_theme.dart';
 import '../../domain/chat_message.dart';
 import '../../domain/chat_novel_exporter.dart';
+import '../../domain/chat_studio_models.dart';
 import '../chat_controller.dart';
 
 /// 按角色本地持久化金句书签（SharedPreferences 存储收藏的 messageId 列表 + 可选自定义短标题）
@@ -489,193 +490,537 @@ class _BookmarkNoteEditDialogState extends State<_BookmarkNoteEditDialog> {
   }
 }
 
-/// 弹窗 2：一键导出「轻小说电子书」（HTML 精装双主题 / Markdown / 纯净 TXT）
+/// 弹窗 2：一键全量导出「轻小说电子书 / SillyTavern 存档」（自动从云端拉取全部历史，支持多世界线与自定义幕数区间）
 Future<void> showChatNovelExportDialog({
   required BuildContext context,
   required String characterName,
   required String userName,
   required List<ChatMessage> messages,
+  int? totalMessages,
+  Future<ChatFullExportPayload?> Function({String? worldlineId})?
+      onLoadFullExport,
 }) async {
-  final titleCtrl = TextEditingController(text: '与$characterName的酒馆夜话');
-  var format = NovelExportFormat.html;
-  var stripThoughts = true;
-  var stripStatus = true;
-  var exporting = false;
-
   await showDialog<void>(
     context: context,
-    builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setState) {
-        final tokens = ctx.tavernTokens;
-        return AlertDialog(
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          title: Row(
-            children: [
-              Icon(Icons.auto_stories_rounded, color: tokens.accent, size: 22),
-              const SizedBox(width: 8),
-              const Text(
-                '导出轻小说电子书',
-                style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700),
-              ),
-            ],
+    builder: (_) => _ChatNovelExportDialog(
+      characterName: characterName,
+      userName: userName,
+      loadedMessages: messages,
+      hintTotalMessages: totalMessages ?? messages.length,
+      onLoadFullExport: onLoadFullExport,
+    ),
+  );
+}
+
+class _ChatNovelExportDialog extends StatefulWidget {
+  const _ChatNovelExportDialog({
+    required this.characterName,
+    required this.userName,
+    required this.loadedMessages,
+    required this.hintTotalMessages,
+    this.onLoadFullExport,
+  });
+
+  final String characterName;
+  final String userName;
+  final List<ChatMessage> loadedMessages;
+  final int hintTotalMessages;
+  final Future<ChatFullExportPayload?> Function({String? worldlineId})?
+      onLoadFullExport;
+
+  @override
+  State<_ChatNovelExportDialog> createState() => _ChatNovelExportDialogState();
+}
+
+class _ChatNovelExportDialogState extends State<_ChatNovelExportDialog> {
+  late final TextEditingController _titleCtrl;
+  late final TextEditingController _startFloorCtrl;
+  late final TextEditingController _endFloorCtrl;
+
+  NovelExportFormat _format = NovelExportFormat.html;
+  bool _stripThoughts = true;
+  bool _stripStatus = true;
+  bool _includeSceneMeta = false;
+  bool _useCustomRange = false;
+  bool _loadingCloud = false;
+  bool _exporting = false;
+  String? _loadError;
+
+  ChatFullExportPayload? _fullPayload;
+  String? _selectedWorldlineId;
+
+  @override
+  void initState() {
+    super.initState();
+    _titleCtrl = TextEditingController(text: '与${widget.characterName}的酒馆夜话');
+    _startFloorCtrl = TextEditingController(text: '1');
+    final initTotal = widget.hintTotalMessages > widget.loadedMessages.length
+        ? widget.hintTotalMessages
+        : widget.loadedMessages.length;
+    _endFloorCtrl = TextEditingController(
+      text: initTotal > 0 ? '$initTotal' : '1',
+    );
+    if (widget.onLoadFullExport != null) {
+      _loadFullData();
+    }
+  }
+
+  @override
+  void dispose() {
+    _titleCtrl.dispose();
+    _startFloorCtrl.dispose();
+    _endFloorCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadFullData({String? worldlineId}) async {
+    final loader = widget.onLoadFullExport;
+    if (loader == null) return;
+    setState(() {
+      _loadingCloud = true;
+      _loadError = null;
+    });
+    try {
+      final res = await loader(worldlineId: worldlineId);
+      if (!mounted) return;
+      setState(() {
+        _fullPayload = res;
+        _selectedWorldlineId = res?.selectedWorldlineId ?? worldlineId;
+        _loadingCloud = false;
+        final total = res?.totalMessages ?? widget.loadedMessages.length;
+        if (!_useCustomRange && total > 0) {
+          _startFloorCtrl.text = '1';
+          _endFloorCtrl.text = '$total';
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadingCloud = false;
+        _loadError = '云端拉取全量剧情失败，将尝试重试或使用已加载记录：$e';
+      });
+    }
+  }
+
+  int get _effectiveTotalMessages {
+    final full = _fullPayload;
+    if (full != null) return full.totalMessages;
+    return widget.hintTotalMessages > widget.loadedMessages.length
+        ? widget.hintTotalMessages
+        : widget.loadedMessages.length;
+  }
+
+  Future<void> _handleExport() async {
+    if (_exporting) return;
+    setState(() {
+      _exporting = true;
+      _loadError = null;
+    });
+    try {
+      ChatFullExportPayload? payload = _fullPayload;
+      if (widget.onLoadFullExport != null && payload == null) {
+        payload = await widget.onLoadFullExport!(
+          worldlineId: _selectedWorldlineId,
+        );
+        if (!mounted) return;
+        _fullPayload = payload;
+      }
+      final exportMsgs = payload?.messages ?? widget.loadedMessages;
+      final exportVols = payload?.volumes;
+      final effectiveCharName = (payload?.characterName.trim().isNotEmpty ?? false)
+          ? payload!.characterName
+          : widget.characterName;
+      final effectiveUserName = (payload?.playerName.trim().isNotEmpty ?? false)
+          ? payload!.playerName
+          : widget.userName;
+
+      int? startFloor;
+      int? endFloor;
+      final isMultiVol =
+          _selectedWorldlineId == 'all' && (exportVols?.length ?? 0) > 1;
+      if (_useCustomRange && !isMultiVol && exportMsgs.isNotEmpty) {
+        final rawStart = int.tryParse(_startFloorCtrl.text.trim()) ?? 1;
+        final rawEnd =
+            int.tryParse(_endFloorCtrl.text.trim()) ?? exportMsgs.length;
+        final clampedStart = rawStart.clamp(1, exportMsgs.length);
+        final clampedEnd = rawEnd.clamp(clampedStart, exportMsgs.length);
+        startFloor = clampedStart;
+        endFloor = clampedEnd;
+      }
+
+      final exportedCount = (startFloor != null && endFloor != null)
+          ? (endFloor - startFloor + 1)
+          : exportMsgs.length;
+
+      final saved = await ChatNovelExporter.exportNovel(
+        format: _format,
+        bookTitle: _titleCtrl.text.trim().isEmpty
+            ? '与$effectiveCharName的故事'
+            : _titleCtrl.text.trim(),
+        characterName: effectiveCharName,
+        userName: effectiveUserName,
+        messages: exportMsgs,
+        volumes: isMultiVol ? exportVols : null,
+        startFloor: startFloor,
+        endFloor: endFloor,
+        stripThoughts: _stripThoughts,
+        stripStatusTags: _stripStatus,
+        includeSceneMeta: _includeSceneMeta,
+      );
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      Navigator.of(context).pop();
+      if (saved != null) {
+        final label = _format == NovelExportFormat.sillyTavernJsonl
+            ? '已导出 SillyTavern 完整存档（共 $exportedCount 幕）'
+            : '已导出轻小说（共 $exportedCount 幕）';
+        messenger?.showSnackBar(
+          SnackBar(content: Text('$label：$saved')),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _exporting = false);
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text('导出失败：$e')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    final worldlines = _fullPayload?.worldlines ?? const <WorldlineNodeModel>[];
+    final hasMultipleWorldlines = worldlines.length > 1;
+    final isAllWorldlines = _selectedWorldlineId == 'all';
+    final total = _effectiveTotalMessages;
+    final loaded = widget.loadedMessages.length;
+
+    return AlertDialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      title: Row(
+        children: [
+          Icon(Icons.auto_stories_rounded, color: tokens.accent, size: 22),
+          const SizedBox(width: 8),
+          const Expanded(
+            child: Text(
+              '导出轻小说 / 完整剧情存档',
+              style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700),
+            ),
           ),
-          content: SizedBox(
-            width: 440,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                TextField(
-                  controller: titleCtrl,
-                  decoration: const InputDecoration(
-                    labelText: '电子书标题',
-                    border: OutlineInputBorder(),
-                    isDense: true,
+        ],
+      ),
+      content: SizedBox(
+        width: 460,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // 全量云端同步状态条
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+                decoration: BoxDecoration(
+                  color: tokens.accent.withOpacityCompat(
+                    tokens.isDark ? 0.14 : 0.08,
+                  ),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: tokens.accent.withOpacityCompat(0.28),
                   ),
                 ),
-                const SizedBox(height: 14),
+                child: Row(
+                  children: [
+                    if (_loadingCloud)
+                      SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: tokens.accent,
+                        ),
+                      )
+                    else
+                      Icon(
+                        Icons.cloud_done_rounded,
+                        size: 16,
+                        color: tokens.accent,
+                      ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _loadingCloud
+                            ? '正在从云端同步全部 $total 幕完整剧情…'
+                            : (_fullPayload != null
+                                ? '已就绪全量剧情：共 $total 幕${loaded < total ? '（已自动补齐未加载的 ${total - loaded} 幕早期剧情）' : ''}'
+                                : '共 $total 幕剧情，点击导出将自动拉取全部楼层'),
+                        style: TextStyle(
+                          fontSize: 12.2,
+                          height: 1.4,
+                          color: tokens.primaryText,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (_loadError != null) ...[
+                const SizedBox(height: 8),
                 Text(
-                  '选择导出格式（共 ${messages.length} 幕对话）',
+                  _loadError!,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: Theme.of(context).colorScheme.error,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              TextField(
+                controller: _titleCtrl,
+                decoration: const InputDecoration(
+                  labelText: '电子书 / 文件标题',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+              if (hasMultipleWorldlines) ...[
+                const SizedBox(height: 12),
+                Text(
+                  '选择导出世界线',
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
                     color: tokens.primaryText,
                   ),
                 ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final fmt in NovelExportFormat.values)
-                      ChoiceChip(
-                        label: Text(fmt.label,
-                            style: const TextStyle(fontSize: 12.5)),
-                        selected: format == fmt,
-                        onSelected: (_) => setState(() => format = fmt),
+                const SizedBox(height: 6),
+                DropdownButtonFormField<String>(
+                  value: _selectedWorldlineId ??
+                      _fullPayload?.activeWorldlineId ??
+                      'main',
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                    contentPadding:
+                        EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  ),
+                  items: [
+                    for (final wl in worldlines)
+                      DropdownMenuItem<String>(
+                        value: wl.id,
+                        child: Text(
+                          '${wl.isActive ? "★ " : ""}${wl.name}（${wl.messageCount} 幕）',
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 13),
+                        ),
                       ),
+                    DropdownMenuItem<String>(
+                      value: 'all',
+                      child: Text(
+                        '📚 全部 ${worldlines.length} 条世界线合集（分卷导出）',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: tokens.accent,
+                        ),
+                      ),
+                    ),
                   ],
+                  onChanged: (_loadingCloud || _exporting)
+                      ? null
+                      : (v) {
+                          if (v == null || v == _selectedWorldlineId) return;
+                          _loadFullData(worldlineId: v);
+                        },
                 ),
-                const SizedBox(height: 12),
-                if (format == NovelExportFormat.sillyTavernJsonl)
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: tokens.accent.withOpacityCompat(
-                        tokens.isDark ? 0.14 : 0.08,
-                      ),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: tokens.accent.withOpacityCompat(0.32),
-                      ),
-                    ),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Icon(Icons.sync_alt_rounded,
-                            size: 16, color: tokens.accent),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            '无损保留全部分支滑动 (swipes)、思维链与时间戳，可直接导入 SillyTavern 或本酒馆继续游玩。',
-                            style: TextStyle(
-                              fontSize: 12.2,
-                              height: 1.45,
-                              color: tokens.primaryText,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  )
-                else ...[
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          '自动清洗思维链（<think> / <思考>）',
-                          style: TextStyle(
-                              fontSize: 13, color: tokens.primaryText),
-                        ),
-                      ),
-                      Switch.adaptive(
-                        value: stripThoughts,
-                        onChanged: (v) => setState(() => stripThoughts = v),
-                      ),
-                    ],
-                  ),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          '自动清洗状态栏隐藏标签',
-                          style: TextStyle(
-                              fontSize: 13, color: tokens.primaryText),
-                        ),
-                      ),
-                      Switch.adaptive(
-                        value: stripStatus,
-                        onChanged: (v) => setState(() => stripStatus = v),
-                      ),
-                    ],
-                  ),
-                ],
               ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: exporting ? null : () => Navigator.of(ctx).pop(),
-              child: const Text('取消'),
-            ),
-            FilledButton.icon(
-              onPressed: exporting
-                  ? null
-                  : () async {
-                      setState(() => exporting = true);
-                      try {
-                        final saved = await ChatNovelExporter.exportNovel(
-                          format: format,
-                          bookTitle: titleCtrl.text.trim().isEmpty
-                              ? '与$characterName的故事'
-                              : titleCtrl.text.trim(),
-                          characterName: characterName,
-                          userName: userName,
-                          messages: messages,
-                          stripThoughts: stripThoughts,
-                          stripStatusTags: stripStatus,
-                        );
-                        if (ctx.mounted) {
-                          Navigator.of(ctx).pop();
-                          if (saved != null) {
-                            final label =
-                                format == NovelExportFormat.sillyTavernJsonl
-                                    ? '已导出 SillyTavern 聊天存档'
-                                    : '已导出轻小说';
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text('$label：$saved')),
-                            );
+              const SizedBox(height: 14),
+              Text(
+                '选择导出格式（共 $total 幕对话）',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: tokens.primaryText,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final fmt in NovelExportFormat.values)
+                    ChoiceChip(
+                      label: Text(fmt.label,
+                          style: const TextStyle(fontSize: 12.5)),
+                      selected: _format == fmt,
+                      onSelected: (_) => setState(() => _format = fmt),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              if (!isAllWorldlines && total > 1) ...[
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '自定义导出幕数区间（默认导出全部 $total 幕）',
+                        style: TextStyle(
+                          fontSize: 12.8,
+                          color: tokens.primaryText,
+                        ),
+                      ),
+                    ),
+                    Switch.adaptive(
+                      value: _useCustomRange,
+                      onChanged: (v) => setState(() {
+                        _useCustomRange = v;
+                        if (v && total > 0) {
+                          if (_startFloorCtrl.text.trim().isEmpty) {
+                            _startFloorCtrl.text = '1';
+                          }
+                          if (_endFloorCtrl.text.trim().isEmpty) {
+                            _endFloorCtrl.text = '$total';
                           }
                         }
-                      } catch (e) {
-                        if (ctx.mounted) {
-                          setState(() => exporting = false);
-                          ScaffoldMessenger.of(ctx).showSnackBar(
-                            SnackBar(content: Text('导出失败：$e')),
-                          );
-                        }
-                      }
-                    },
-              icon: const Icon(Icons.download_rounded, size: 18),
-              label: Text(exporting ? '正在生成…' : '立即导出'),
-            ),
-          ],
-        );
-      },
-    ),
-  );
-  titleCtrl.dispose();
+                      }),
+                    ),
+                  ],
+                ),
+                if (_useCustomRange) ...[
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _startFloorCtrl,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: '起始幕数',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 10),
+                        child: Text('~'),
+                      ),
+                      Expanded(
+                        child: TextField(
+                          controller: _endFloorCtrl,
+                          keyboardType: TextInputType.number,
+                          decoration: InputDecoration(
+                            labelText: '结束幕数（上限 $total）',
+                            border: const OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                ],
+              ],
+              if (_format == NovelExportFormat.sillyTavernJsonl)
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: tokens.accent.withOpacityCompat(
+                      tokens.isDark ? 0.14 : 0.08,
+                    ),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: tokens.accent.withOpacityCompat(0.32),
+                    ),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.sync_alt_rounded,
+                          size: 16, color: tokens.accent),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '全量无损保留全部楼层、所有候选分支 (swipes)、群聊角色名与时间戳，可直接导入 SillyTavern 或本酒馆继续游玩。',
+                          style: TextStyle(
+                            fontSize: 12.2,
+                            height: 1.45,
+                            color: tokens.primaryText,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              else ...[
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '自动清洗思维链（<think> / <思考> 等）',
+                        style:
+                            TextStyle(fontSize: 13, color: tokens.primaryText),
+                      ),
+                    ),
+                    Switch.adaptive(
+                      value: _stripThoughts,
+                      onChanged: (v) => setState(() => _stripThoughts = v),
+                    ),
+                  ],
+                ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '自动清洗状态栏与系统隐藏标签',
+                        style:
+                            TextStyle(fontSize: 13, color: tokens.primaryText),
+                      ),
+                    ),
+                    Switch.adaptive(
+                      value: _stripStatus,
+                      onChanged: (v) => setState(() => _stripStatus = v),
+                    ),
+                  ],
+                ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '在每幕标题保留时间 / 地点场景标注',
+                        style:
+                            TextStyle(fontSize: 13, color: tokens.primaryText),
+                      ),
+                    ),
+                    Switch.adaptive(
+                      value: _includeSceneMeta,
+                      onChanged: (v) => setState(() => _includeSceneMeta = v),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _exporting ? null : () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton.icon(
+          onPressed: (_exporting || _loadingCloud) ? null : _handleExport,
+          icon: const Icon(Icons.download_rounded, size: 18),
+          label: Text(_exporting
+              ? '正在导出…'
+              : (_loadingCloud ? '拉取剧情中…' : '立即导出全部')),
+        ),
+      ],
+    );
+  }
 }
 
 /// 弹窗 2B：导入 SillyTavern `.jsonl` / JSON 聊天记录（默认新建世界线，零损保留全部分支）

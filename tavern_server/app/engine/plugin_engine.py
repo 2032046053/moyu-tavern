@@ -1387,7 +1387,7 @@ def _read_plugin_entry_js_text(plugin: UserPlugin) -> str:
     try:
         root = (Path(get_settings().upload_dir).resolve().parent / "plugins").resolve()
         target = (root / rel_dir / entry_js).resolve()
-        if not str(target).startswith(str(root)) or not target.is_file():
+        if not target.is_relative_to(root) or not target.is_file():
             return ""
         if target.stat().st_size > 2 * 1024 * 1024:
             return ""

@@ -731,7 +731,7 @@ def create_app() -> FastAPI:
             if (
                 full_path
                 and candidate.is_file()
-                and str(candidate).startswith(str(web_dist.resolve()))
+                and candidate.is_relative_to(web_dist.resolve())
             ):
                 if full_path in ("main.dart.js", "flutter_service_worker.js", "version.json"):
                     return FileResponse(str(candidate), headers=_no_cache_headers)

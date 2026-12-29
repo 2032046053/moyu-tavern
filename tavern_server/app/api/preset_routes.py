@@ -3,7 +3,7 @@ import json
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 from ..core.database import get_db
 from ..core.security import get_current_user
@@ -383,6 +383,14 @@ def delete_preset(
 
     if (getattr(current_user, "default_preset_id", "") or "").strip() == entity.id:
         current_user.default_preset_id = ""
+    db.execute(
+        update(ChatSession)
+        .where(
+            ChatSession.user_id == current_user.id,
+            ChatSession.preset_id == entity.id,
+        )
+        .values(preset_id="")
+    )
     db.delete(entity)
     db.commit()
     return {"ok": True, "defaultPresetId": _resolve_effective_default_preset_id(db, current_user)}

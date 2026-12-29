@@ -207,7 +207,7 @@ def cleanup_unreferenced_managed_files(
         if rel in ref_files:
             continue
         target = (root / rel).resolve()
-        if not str(target).startswith(str(root)) or not target.is_file():
+        if not target.is_relative_to(root) or not target.is_file():
             continue
         try:
             size = target.stat().st_size
@@ -657,7 +657,7 @@ def run_storage_cleanup(
                     if not bundle_dir.is_dir() or bundle_dir.name in ref_live2d:
                         continue
                     resolved = bundle_dir.resolve()
-                    if not str(resolved).startswith(str(root)):
+                    if not resolved.is_relative_to(root):
                         continue
                     try:
                         if bundle_dir.stat().st_mtime > cutoff_ts:

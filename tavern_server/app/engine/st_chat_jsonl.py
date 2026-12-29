@@ -11,7 +11,7 @@ import json
 from typing import Any, Dict, List, Optional
 import uuid
 
-MAX_IMPORT_TURNS = 2000
+MAX_IMPORT_TURNS = 10000
 MAX_SWIPES_PER_TURN = 32
 MAX_TURN_CHARS = 80000
 
@@ -143,6 +143,7 @@ def parse_sillytavern_jsonl(raw_text: str) -> Dict[str, Any]:
     create_date = ""
     messages: List[Dict[str, Any]] = []
     total_swipes = 0
+    truncated = False
 
     for obj in records:
         if _is_header_record(obj):
@@ -163,6 +164,10 @@ def parse_sillytavern_jsonl(raw_text: str) -> Dict[str, Any]:
         if not any(b.strip() for b in branches):
             skipped_lines += 1
             continue
+
+        if len(messages) >= MAX_IMPORT_TURNS:
+            truncated = True
+            break
 
         speaker_name = str(obj.get("name") or "").strip()[:80]
         if role == "assistant" and not character_name and speaker_name:
@@ -191,8 +196,6 @@ def parse_sillytavern_jsonl(raw_text: str) -> Dict[str, Any]:
             }
         )
         total_swipes += len(branches)
-        if len(messages) >= MAX_IMPORT_TURNS:
-            break
 
     if not messages:
         raise ValueError("未能从文件中解析出有效对话楼层，请确认是 SillyTavern .jsonl 或标准聊天 JSON 存档")
@@ -205,6 +208,7 @@ def parse_sillytavern_jsonl(raw_text: str) -> Dict[str, Any]:
         "importedCount": len(messages),
         "swipeCount": total_swipes,
         "skippedLines": skipped_lines,
+        "truncated": truncated,
     }
 
 

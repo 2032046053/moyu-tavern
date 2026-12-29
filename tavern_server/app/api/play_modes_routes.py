@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import random
 import re
+from types import SimpleNamespace
 import uuid
 from typing import Any, Dict, List, Literal, Optional
 
@@ -77,16 +78,17 @@ async def _run_play_llm(
     usage: Dict[str, Any] = {}
     raw = ""
     model: Optional[OfficialModelSnapshot] = None
-    user_snapshot: Optional[User] = None
+    user_snapshot: Any = None
     try:
         with SessionLocal() as prep_db:
             fresh_user = prep_db.get(User, user_id)
             if fresh_user is None:
                 return ""
+            has_plan = bool(chatgpt_plan.for_user(fresh_user) or gemini_plan.for_user(fresh_user))
             if use_tavern_model and friend_id is None:
-                # 酒馆剧情续写等能力优先跟随用户当前主酒馆聊天模型，避免误走伴侣私聊配置
+                # 酒馆剧情续写/替身代写优先跟随用户当前主酒馆聊天模型，并构造脱库快照避免 Session 关闭后触发 DetachedInstanceError
                 official_model = None
-                if (fresh_user.llm_channel_mode or "").strip().lower() == "official":
+                if not has_plan and (fresh_user.llm_channel_mode or "").strip().lower() == "official":
                     if fresh_user.official_model_id:
                         cand = prep_db.get(OfficialModel, fresh_user.official_model_id)
                         if cand and cand.is_enabled:
@@ -98,19 +100,29 @@ async def _run_play_llm(
                             .order_by(OfficialModel.is_default.desc(), OfficialModel.sort_order.asc())
                             .limit(1)
                         )
-                user_snapshot = fresh_user
+                user_snapshot = SimpleNamespace(
+                    id=fresh_user.id,
+                    custom_llm_base_url=getattr(fresh_user, "custom_llm_base_url", "") or "",
+                    custom_llm_api_key=getattr(fresh_user, "custom_llm_api_key", "") or "",
+                    custom_llm_model=getattr(fresh_user, "custom_llm_model", "") or "",
+                )
             else:
                 fresh_friend = prep_db.get(CompanionFriend, friend_id) if friend_id else None
-                config = (
-                    _resolve_companion_config_for_character(fresh_user, fresh_friend)
-                    if fresh_friend is not None
-                    else _companion_config(fresh_user)
+                fresh_char = (
+                    prep_db.get(Character, fresh_friend.character_id)
+                    if fresh_friend is not None and fresh_friend.character_id
+                    else None
                 )
+                if fresh_friend is not None and fresh_char is not None:
+                    config, _ = _resolve_companion_config_for_character(
+                        prep_db, fresh_user, fresh_char, fresh_friend
+                    )
+                else:
+                    config = _companion_config(fresh_user)
                 official_model, user_snapshot = _companion_target(prep_db, fresh_user, config)
             model = OfficialModelSnapshot.from_model(official_model) if official_model else None
             has_key = bool(
-                chatgpt_plan.for_user(fresh_user)
-                or gemini_plan.for_user(fresh_user)
+                has_plan
                 or (model.api_key if model else resolve_llm_credentials(user_snapshot)[1]).strip()
             )
             if not has_key:
@@ -157,14 +169,21 @@ async def _run_play_llm(
                             usage_out=usage,
                             commit=True,
                         )
+                        held = False
                     except ValueError:
                         if held:
                             release_hold(settle_db, user_id, request_id)
                             settle_db.commit()
+                            held = False
+                elif held:
+                    release_hold(settle_db, user_id, request_id)
+                    settle_db.commit()
+                    held = False
         elif held:
             with SessionLocal() as rel_db:
                 release_hold(rel_db, user_id, request_id)
                 rel_db.commit()
+                held = False
         return raw
     except Exception:
         if held:
@@ -1919,6 +1938,7 @@ async def impersonate_user_turn(
                 "content": f"近期剧情上下文：\n{body.recentContext[:1800] or ch.opening_message[:400]}\n\n请以玩家视角替我代写这一轮回应。",
             },
         ],
+        use_tavern_model=True,
         temperature=0.90,
         max_tokens=360,
         timeout_sec=35,

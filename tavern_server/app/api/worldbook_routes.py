@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from ..core.config import get_settings
 from ..core.database import get_db
@@ -537,9 +538,12 @@ def import_personal_worldbook(
     normalized_entries: List[Dict[str, Any]] = []
 
     if req.rawJson and req.rawJson.strip():
-        inferred_title, inferred_summary, normalized_entries = (
-            parse_sillytavern_worldbook_json(req.rawJson)
-        )
+        try:
+            inferred_title, inferred_summary, normalized_entries = (
+                parse_sillytavern_worldbook_json(req.rawJson)
+            )
+        except (ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail=f"世界书 JSON 解析失败：{exc}") from exc
     elif req.entries:
         normalized_entries = normalize_lorebook_entries_list(
             _coerce_entry_dicts(req.entries),
@@ -797,8 +801,8 @@ def download_worldbook_to_account(
     wb = db.get(WorldbookPackage, book_id)
     if not wb:
         raise HTTPException(status_code=404, detail="该世界书不存在")
-    if not wb.is_published:
-        raise HTTPException(status_code=403, detail="该世界书已下架，暂不可下载")
+    if not wb.is_published or (wb.is_private and wb.creator_id != current_user.id):
+        raise HTTPException(status_code=403, detail="该世界书已下架或为私有，暂不可下载")
 
     existing = db.scalar(
         select(UserWorldbookDownload).where(
@@ -809,13 +813,23 @@ def download_worldbook_to_account(
 
     unlocked_char = None
     if not existing:
-        db.add(
-            UserWorldbookDownload(
-                user_id=current_user.id,
-                worldbook_id=book_id,
+        try:
+            with db.begin_nested():
+                db.add(
+                    UserWorldbookDownload(
+                        user_id=current_user.id,
+                        worldbook_id=book_id,
+                    )
+                )
+                db.flush()
+            wb.downloads_count += 1
+        except IntegrityError:
+            existing = db.scalar(
+                select(UserWorldbookDownload).where(
+                    UserWorldbookDownload.user_id == current_user.id,
+                    UserWorldbookDownload.worldbook_id == book_id,
+                )
             )
-        )
-        wb.downloads_count += 1
 
         # 若该世界书附赠配套角色，且当前账号尚未拥有同名角色，则自动克隆到其书架
         if wb.bundled_character_json:

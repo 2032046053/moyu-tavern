@@ -7,8 +7,9 @@
 from datetime import datetime, timezone
 import json
 from typing import Any, Dict, List, Literal, Optional
+from urllib.parse import quote
 import uuid
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select, update
@@ -1355,27 +1356,193 @@ class ImportChatJsonlRequest(BaseModel):
     filename: str = Field(default="", max_length=160)
 
 
-@router.get("/chats/{chat_id}/export-jsonl")
-def export_chat_sillytavern_jsonl(
+def _serialize_worldline_snapshot_message(
+    item: Dict[str, Any],
+    *,
+    fallback_seq: int,
+) -> Dict[str, Any]:
+    """将历史世界线快照中的消息节点转换为与 `_serialize_message` 一致的完整前端导出格式。"""
+    raw_branches = item.get("branches")
+    if isinstance(raw_branches, list) and raw_branches:
+        branches = [str(b or "") for b in raw_branches]
+    else:
+        branches = [str(item.get("content") or "")]
+    try:
+        idx = int(item.get("activeBranchIndex") or 0)
+    except (TypeError, ValueError):
+        idx = 0
+    idx = max(0, min(len(branches) - 1, idx))
+    status_data = None
+    raw_sd = item.get("statusDataJson")
+    if isinstance(raw_sd, str) and raw_sd.strip():
+        try:
+            parsed_sd = json.loads(raw_sd)
+            if isinstance(parsed_sd, dict):
+                status_data = parsed_sd
+        except Exception:
+            status_data = None
+    meta_obj: Dict[str, Any] = {}
+    raw_meta = item.get("metaJson")
+    if isinstance(raw_meta, str) and raw_meta.strip():
+        try:
+            parsed_m = json.loads(raw_meta)
+            if isinstance(parsed_m, dict):
+                meta_obj = parsed_m
+        except Exception:
+            meta_obj = {}
+    role = "user" if item.get("role") == "user" else "assistant"
+    created_at = str(
+        item.get("createdAt")
+        or meta_obj.get("importedSendDate")
+        or datetime.now(timezone.utc).isoformat()
+    )
+    return {
+        "id": str(item.get("id") or f"wl_msg_{fallback_seq}"),
+        "seq": int(item.get("seq") or fallback_seq),
+        "role": role,
+        "branches": branches,
+        "activeBranchIndex": idx,
+        "isStreaming": False,
+        "status": "done",
+        "statusData": status_data,
+        "voiceDurationSec": item.get("voiceDurationSec"),
+        "speakerCharacterId": meta_obj.get("speakerCharacterId"),
+        "speakerName": meta_obj.get("speakerName") or meta_obj.get("importedSpeaker"),
+        "speakerAvatar": meta_obj.get("speakerAvatar"),
+        "speakerAccentHex": meta_obj.get("speakerAccentHex"),
+        "illustrations": meta_obj.get("illustrations")
+        if isinstance(meta_obj.get("illustrations"), list)
+        else [],
+        "createdAt": created_at,
+    }
+
+
+def _collect_export_worldline_messages(
+    rows: List[ChatMessageEntity],
+    store: Dict[str, Any],
+    worldline_id: Optional[str],
+) -> tuple[str, str, List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """解析待导出的世界线范围（默认当前活跃线；支持指定历史线 ID 或 'all' 全世界线合集）。"""
+    active_id = str(store.get("activeWorldlineId") or "main")
+    worldlines = list(store.get("worldlines") or [])
+    req_wl = (worldline_id or "").strip()
+
+    if req_wl.lower() == "all":
+        volumes: List[Dict[str, Any]] = []
+        flat_msgs: List[Dict[str, Any]] = []
+        for wl in worldlines:
+            wid = str(wl.get("id") or "")
+            wname = str(wl.get("name") or "未命名世界线")
+            if wid == active_id:
+                wl_msgs = [_serialize_message(m) for m in rows]
+            else:
+                snaps = list(wl.get("snapshotMessages") or [])
+                wl_msgs = [
+                    _serialize_worldline_snapshot_message(item, fallback_seq=i)
+                    for i, item in enumerate(snaps, start=1)
+                    if isinstance(item, dict)
+                ]
+            volumes.append(
+                {
+                    "id": wid,
+                    "name": wname,
+                    "tag": str(wl.get("tag") or ""),
+                    "isActive": wid == active_id,
+                    "messageCount": len(wl_msgs),
+                    "messages": wl_msgs,
+                }
+            )
+            flat_msgs.extend(wl_msgs)
+        return "all", "全部世界线合集", flat_msgs, volumes
+
+    target_id = req_wl or active_id
+    target_node = next((w for w in worldlines if w.get("id") == target_id), None)
+    if target_node is None:
+        raise HTTPException(status_code=404, detail="指定的世界线不存在")
+
+    wname = str(target_node.get("name") or "当前主线")
+    if target_id == active_id:
+        msgs = [_serialize_message(m) for m in rows]
+    else:
+        snaps = list(target_node.get("snapshotMessages") or [])
+        msgs = [
+            _serialize_worldline_snapshot_message(item, fallback_seq=i)
+            for i, item in enumerate(snaps, start=1)
+            if isinstance(item, dict)
+        ]
+    volumes = [
+        {
+            "id": target_id,
+            "name": wname,
+            "tag": str(target_node.get("tag") or ""),
+            "isActive": target_id == active_id,
+            "messageCount": len(msgs),
+            "messages": msgs,
+        }
+    ]
+    return target_id, wname, msgs, volumes
+
+
+@router.get("/chats/{chat_id}/export-full")
+def export_chat_full_messages(
     chat_id: str,
+    worldlineId: Optional[str] = Query(default=None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """无损导出标准 SillyTavern `.jsonl` 聊天记录（完整保留多分支 swipes 与时间线）。"""
+    """全量无截断导出会话剧情数据（绕过前端分页窗口，直接从数据库按 seq 升序完整返回全部楼层；支持指定世界线或 worldlineId=all）。"""
     session, character = _get_owned_session(db, current_user, chat_id)
     rows = _load_session_messages(db, chat_id)
+    store = _ensure_worldline_store(session, rows)
     player_name, _, _ = _player_identity(db, current_user, session)
-    serialized = [_serialize_message(m) for m in rows]
+    tree = build_worldline_tree(
+        store["worldlines"], store["activeWorldlineId"], len(rows)
+    )
+    resolved_wl_id, resolved_wl_name, messages, volumes = _collect_export_worldline_messages(
+        rows, store, worldlineId
+    )
+    return {
+        "chatId": session.id,
+        "characterId": character.id,
+        "characterName": character.name,
+        "playerName": player_name,
+        "activeWorldlineId": store["activeWorldlineId"],
+        "selectedWorldlineId": resolved_wl_id,
+        "selectedWorldlineName": resolved_wl_name,
+        "totalMessages": len(messages),
+        "worldlines": tree,
+        "volumes": volumes,
+        "messages": messages,
+    }
+
+
+@router.get("/chats/{chat_id}/export-jsonl")
+def export_chat_sillytavern_jsonl(
+    chat_id: str,
+    worldlineId: Optional[str] = Query(default=None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """无损导出标准 SillyTavern `.jsonl` 聊天记录（全量无截断，支持指定世界线或当前主线，完整保留多分支 swipes 与时间线）。"""
+    session, character = _get_owned_session(db, current_user, chat_id)
+    rows = _load_session_messages(db, chat_id)
+    store = _ensure_worldline_store(session, rows)
+    player_name, _, _ = _player_identity(db, current_user, session)
+    _, _, serialized, _ = _collect_export_worldline_messages(rows, store, worldlineId)
     body = serialize_sillytavern_jsonl(
         character_name=character.name,
         user_name=player_name,
         messages=serialized,
     )
+    utf8_name = quote(f"{character.name}-moyu-chat.jsonl")
     return Response(
         body,
         media_type="application/x-ndjson; charset=utf-8",
         headers={
-            "Content-Disposition": f'attachment; filename="moyu-chat-{chat_id}.jsonl"'
+            "Content-Disposition": (
+                f'attachment; filename="moyu-chat-{chat_id}.jsonl"; '
+                f"filename*=UTF-8''{utf8_name}"
+            )
         },
     )
 
@@ -1525,6 +1692,7 @@ def import_chat_sillytavern_jsonl(
         "importedCount": parsed["importedCount"],
         "swipeCount": parsed["swipeCount"],
         "skippedLines": parsed["skippedLines"],
+        "truncated": bool(parsed.get("truncated", False)),
         "activeWorldlineId": store["activeWorldlineId"],
         "createdWorldlineId": created_worldline_id,
         "worldlines": tree,

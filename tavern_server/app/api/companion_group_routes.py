@@ -867,6 +867,10 @@ async def _call_group_llm_multi(
             elif was_held:
                 release_hold(db, user_id, sub_req_id)
 
+        # 若因单轮气泡数提前触顶而跳过了后续发言角色，必须释放其提前预扣的钱包暂留额度，杜绝 10 分钟余额冻结泄露
+        for leftover_sub_id in list(held_map.keys()):
+            release_hold(db, user_id, leftover_sub_id)
+
         result["billing"] = billing_records[0] if len(billing_records) == 1 else (billing_records or None)
         if request_key:
             receipt = db.get(CompanionGroupRequestReceipt, (group_id, request_key))

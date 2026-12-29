@@ -24,12 +24,20 @@ from ..engine.user_regex import import_card_regex_scripts_for_user
 from ..models.entities import (
     ArchivedMemoryBlock,
     Character,
+    ChatCheckpoint,
     ChatMessageEntity,
     ChatRequestReceipt,
     ChatSession,
+    CompanionDiaryEntry,
+    CompanionFriend,
+    CompanionMessage,
+    CompanionMoment,
+    CompanionRequestReceipt,
+    PolaroidMemory,
     User,
     WorldbookPackage,
 )
+from ..workers.generation_hub import generation_hub
 from ..services.portrait_media import (
     normalize_portrait_fields,
     save_live2d_bundle,
@@ -616,7 +624,7 @@ def export_character_card(
     for url in candidate_urls:
         if url.startswith("/uploads/") and url.lower().endswith(".png"):
             candidate = (root / url[len("/uploads/"):]).resolve()
-            if str(candidate).startswith(str(root)) and candidate.is_file():
+            if candidate.is_relative_to(root) and candidate.is_file():
                 portrait = candidate
                 break
     try:
@@ -849,11 +857,15 @@ def delete_character(
             )
         ).all()
         if sess_ids:
+            for sid in sess_ids:
+                generation_hub.abort_tasks_for_chat(sid)
+                generation_hub.forget_payload(sid)
             db.execute(
                 delete(ChatMessageEntity).where(
                     ChatMessageEntity.chat_id.in_(sess_ids)
                 )
             )
+            db.execute(delete(ChatCheckpoint).where(ChatCheckpoint.chat_id.in_(sess_ids)))
             db.execute(delete(ChatRequestReceipt).where(ChatRequestReceipt.chat_id.in_(sess_ids)))
             db.execute(delete(ArchivedMemoryBlock).where(ArchivedMemoryBlock.chat_id.in_(sess_ids)))
             db.execute(delete(ChatSession).where(ChatSession.id.in_(sess_ids)))
@@ -867,12 +879,28 @@ def delete_character(
         select(ChatSession.id).where(ChatSession.character_id == char.id)
     ).all()
     if sess_ids:
+        for sid in sess_ids:
+            generation_hub.abort_tasks_for_chat(sid)
+            generation_hub.forget_payload(sid)
         db.execute(
             delete(ChatMessageEntity).where(ChatMessageEntity.chat_id.in_(sess_ids))
         )
+        db.execute(delete(ChatCheckpoint).where(ChatCheckpoint.chat_id.in_(sess_ids)))
         db.execute(delete(ChatRequestReceipt).where(ChatRequestReceipt.chat_id.in_(sess_ids)))
         db.execute(delete(ArchivedMemoryBlock).where(ArchivedMemoryBlock.chat_id.in_(sess_ids)))
         db.execute(delete(ChatSession).where(ChatSession.id.in_(sess_ids)))
+    # 清理与被删自建角色关联的存档点及伴侣/记忆孤儿记录
+    db.execute(delete(ChatCheckpoint).where(ChatCheckpoint.character_id == char.id))
+    friend_ids = db.scalars(
+        select(CompanionFriend.id).where(CompanionFriend.character_id == char.id)
+    ).all()
+    if friend_ids:
+        db.execute(delete(CompanionMessage).where(CompanionMessage.friend_id.in_(friend_ids)))
+        db.execute(delete(CompanionRequestReceipt).where(CompanionRequestReceipt.friend_id.in_(friend_ids)))
+        db.execute(delete(CompanionFriend).where(CompanionFriend.id.in_(friend_ids)))
+    db.execute(delete(CompanionDiaryEntry).where(CompanionDiaryEntry.character_id == char.id))
+    db.execute(delete(CompanionMoment).where(CompanionMoment.character_id == char.id))
+    db.execute(delete(PolaroidMemory).where(PolaroidMemory.character_id == char.id))
 
     old_urls = extract_character_upload_urls(char)
     db.delete(char)

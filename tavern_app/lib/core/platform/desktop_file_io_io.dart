@@ -27,9 +27,15 @@ Future<String?> saveBytesAsFile({
   if (savedPath == null || savedPath.trim().isEmpty) {
     return null;
   }
-  final out = File(savedPath);
-  if (!await out.exists() || await out.length() != bytes.length) {
-    await out.writeAsBytes(bytes, flush: true);
+  // Android / iOS 通过 SAF / UIDocumentPicker 传入 bytes 时已由系统原生完成写入，
+  // 且返回的 savedPath 可能是 content:// URI，不可再用 File(savedPath).writeAsBytes 二次覆写。
+  final isMobilePlatform = Platform.isAndroid || Platform.isIOS;
+  final isContentUri = savedPath.startsWith('content://');
+  if (!isMobilePlatform && !isContentUri) {
+    final out = File(savedPath);
+    if (!await out.exists() || await out.length() != bytes.length) {
+      await out.writeAsBytes(bytes, flush: true);
+    }
   }
   return savedPath;
 }

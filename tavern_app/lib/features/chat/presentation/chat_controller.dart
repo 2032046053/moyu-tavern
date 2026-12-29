@@ -14,6 +14,7 @@ import '../../worldbook/domain/worldbook_package.dart';
 import '../../worldbook/presentation/worldbook_controller.dart';
 import '../data/mock_chat_repository.dart';
 import '../domain/chat_message.dart';
+import '../domain/chat_novel_exporter.dart';
 import '../domain/chat_studio_models.dart';
 import 'widgets/chat_delights_sheets.dart';
 import 'widgets/chat_inspiration_and_lore_sheets.dart';
@@ -2985,6 +2986,100 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       clearStreamError: true,
     );
     return true;
+  }
+
+  /// 从云端拉取当前角色会话的全部无截断剧情消息（绕过聊天页分页加载窗口，支持任意世界线或 'all' 合集）。
+  Future<ChatFullExportPayload> fetchAllMessagesForExport({
+    String? worldlineId,
+  }) async {
+    if (_requiresRemote &&
+        TavernApiClient.instance.hasToken &&
+        (state.remoteChatId == null || state.remoteChatId!.isEmpty)) {
+      await _loadRemoteSession();
+    }
+    final chatId = state.remoteChatId;
+    if (!TavernApiClient.instance.hasToken ||
+        chatId == null ||
+        chatId.isEmpty) {
+      return ChatFullExportPayload(
+        characterName: characterName,
+        playerName: userName,
+        activeWorldlineId: 'main',
+        selectedWorldlineId: 'main',
+        selectedWorldlineName: state.activeWorldlineName,
+        totalMessages: state.messages.length,
+        messages: state.messages,
+        volumes: <NovelExportVolume>[
+          NovelExportVolume(
+            id: 'main',
+            name: state.activeWorldlineName,
+            isActive: true,
+            messages: state.messages,
+          ),
+        ],
+      );
+    }
+
+    final cleanWl = (worldlineId ?? '').trim();
+    final query = cleanWl.isNotEmpty
+        ? '?worldlineId=${Uri.encodeQueryComponent(cleanWl)}'
+        : '';
+    final res = await TavernApiClient.instance.getJson(
+      '/api/chats/$chatId/export-full$query',
+    );
+
+    final rawMsgs = res['messages'];
+    final parsedMessages = rawMsgs is List
+        ? rawMsgs
+            .whereType<Map>()
+            .map((e) => _parseServerMessage(Map<String, dynamic>.from(e)))
+            .toList()
+        : state.messages;
+
+    final rawWls = res['worldlines'];
+    final parsedWls = rawWls is List
+        ? rawWls
+            .whereType<Map>()
+            .map((e) => WorldlineNodeModel.fromJson(Map<String, dynamic>.from(e)))
+            .toList()
+        : const <WorldlineNodeModel>[];
+
+    final rawVols = res['volumes'];
+    final parsedVols = <NovelExportVolume>[];
+    if (rawVols is List) {
+      for (final item in rawVols.whereType<Map>()) {
+        final map = Map<String, dynamic>.from(item);
+        final vMsgs = map['messages'] is List
+            ? (map['messages'] as List)
+                .whereType<Map>()
+                .map((m) => _parseServerMessage(Map<String, dynamic>.from(m)))
+                .toList()
+            : const <ChatMessage>[];
+        parsedVols.add(
+          NovelExportVolume(
+            id: (map['id'] ?? '').toString(),
+            name: (map['name'] ?? '当前主线').toString(),
+            tag: (map['tag'] ?? '').toString(),
+            isActive: map['isActive'] == true,
+            messages: vMsgs,
+          ),
+        );
+      }
+    }
+
+    return ChatFullExportPayload(
+      characterName: (res['characterName'] ?? characterName).toString(),
+      playerName: (res['playerName'] ?? userName).toString(),
+      activeWorldlineId: (res['activeWorldlineId'] ?? 'main').toString(),
+      selectedWorldlineId: (res['selectedWorldlineId'] ?? 'main').toString(),
+      selectedWorldlineName:
+          (res['selectedWorldlineName'] ?? state.activeWorldlineName).toString(),
+      totalMessages:
+          (res['totalMessages'] as num?)?.toInt() ?? parsedMessages.length,
+      messages: parsedMessages,
+      volumes: parsedVols,
+      worldlines: parsedWls,
+    );
   }
 
   /// 导入 SillyTavern `.jsonl` / JSON 聊天记录（支持新建世界线 / 追加 / 自动备份替换三种安全模式）

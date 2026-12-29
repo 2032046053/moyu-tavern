@@ -1384,6 +1384,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                   characterName: activeChar.name,
                                   userName: currentUser?.nickname ?? '旅人',
                                   messages: messages,
+                                  totalMessages: session.totalMessages,
+                                  onLoadFullExport: ({String? worldlineId}) =>
+                                      controller.fetchAllMessagesForExport(
+                                    worldlineId: worldlineId,
+                                  ),
                                 );
                               }
                             },

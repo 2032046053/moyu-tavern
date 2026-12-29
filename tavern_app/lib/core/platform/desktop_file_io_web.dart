@@ -23,7 +23,7 @@ Future<String?> saveBytesAsFile({
   web.document.body?.append(anchor);
   anchor.click();
   anchor.remove();
-  Future<void>.delayed(const Duration(seconds: 2), () {
+  Future<void>.delayed(const Duration(seconds: 15), () {
     web.URL.revokeObjectURL(url);
   });
   return fileName;

@@ -659,7 +659,7 @@ def save_live2d_bundle(
 
     for rel, content in entries.items():
         target = (bundle_root / rel).resolve()
-        if not str(target).startswith(str(bundle_root)):
+        if not target.is_relative_to(bundle_root):
             raise ValueError("检测到非法文件路径，已中止导入")
         if target.is_file() and target.stat().st_size == len(content):
             continue

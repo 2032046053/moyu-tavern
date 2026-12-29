@@ -1885,6 +1885,14 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
                                           userName:
                                               currentUser?.nickname ?? '旅人',
                                           messages: messages,
+                                          totalMessages: session.totalMessages,
+                                          onLoadFullExport: ({
+                                            String? worldlineId,
+                                          }) =>
+                                              controller
+                                                  .fetchAllMessagesForExport(
+                                            worldlineId: worldlineId,
+                                          ),
                                         ),
                                         onExportPngCard: () async {
                                           try {
