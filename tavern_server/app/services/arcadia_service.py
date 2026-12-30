@@ -654,7 +654,7 @@ def compute_creator_profile(db: Session, user: User, acc: ArcadiaUserAccount) ->
     works_count = len(works)
     total_likes = sum(int(w.likes_count or 0) for w in works)
     total_downloads = sum(int(w.downloads_count or 0) for w in works)
-    collected_count = len(
+    local_collected_count = len(
         db.scalars(
             select(ArcadiaWorkshopInteraction.id).where(
                 ArcadiaWorkshopInteraction.user_id == user.id,
@@ -662,6 +662,21 @@ def compute_creator_profile(db: Session, user: User, acc: ArcadiaUserAccount) ->
             )
         ).all()
     )
+    ext_collected_rows = db.scalars(
+        select(ArcadiaArchiveRecord).where(
+            ArcadiaArchiveRecord.user_id == user.id,
+            ArcadiaArchiveRecord.kind == "ext_license",
+        )
+    ).all()
+    ext_collected_eids: set[str] = set()
+    for er in ext_collected_rows:
+        try:
+            ed = json.loads(er.data_json or "{}")
+            eid = str(ed.get("entryId") or "").strip() if isinstance(ed, dict) else ""
+        except Exception:
+            eid = ""
+        ext_collected_eids.add(eid or er.record_key)
+    collected_count = local_collected_count + len(ext_collected_eids)
 
     unlocked_titles: List[Dict[str, Any]] = []
     for t in _TITLE_CATALOG:
@@ -3186,18 +3201,40 @@ def record_external_workshop_collection(
         or pkg_meta.get("author")
         or ""
     ).strip()[:80]
-    category = str(
+    raw_content_text = str(meta_in.get("rawContent") or up_item.get("content") or "").strip()[:16000]
+    v1_xml = _parse_v1_xml_entry(raw_content_text) if (not pkg and raw_content_text) else {}
+    raw_cat = str(
         meta_in.get("productCategory")
         or pkg_meta.get("product_category")
+        or v1_xml.get("category")
         or meta_in.get("category")
         or ""
-    ).strip()[:32]
+    ).strip()
+    category = _infer_standard_product_category(
+        raw_cat,
+        title,
+        f"{v1_xml.get('item_data', '')} {v1_xml.get('trigger_keywords', '')}",
+    )[:32]
     quality = str(
         meta_in.get("quality")
         or pkg_item.get("quality")
         or pkg_meta.get("quality")
+        or v1_xml.get("quality")
         or "普通"
     ).strip()[:24]
+    if quality not in ARCADIA_QUALITIES:
+        quality = "普通"
+    raw_tags = meta_in.get("tags") or pkg_meta.get("tags") or []
+    tags_list = [str(t).strip()[:32] for t in raw_tags if str(t).strip()][:16] if isinstance(raw_tags, list) else []
+    if not tags_list and v1_xml.get("trigger_keywords"):
+        tags_list = [
+            t.strip()[:32]
+            for t in re.split(r"[,，、;；\s]+", v1_xml["trigger_keywords"])
+            if t.strip()
+        ][:12]
+    scope_val = str(meta_in.get("scope") or "workshop").strip()
+    if scope_val not in ("workshop", "default_item"):
+        scope_val = "workshop"
     redeem_price = _safe_int(
         meta_in.get("redeemPrice")
         if meta_in.get("redeemPrice") is not None
@@ -3206,9 +3243,17 @@ def record_external_workshop_collection(
         0,
         999999999,
     )
+    summary_text = str(
+        meta_in.get("summary")
+        or (pkg.get("display") or {}).get("summary")
+        or v1_xml.get("item_data")
+        or v1_xml.get("core_effects")
+        or (raw_content_text[:220] if raw_content_text else "")
+    ).strip()[:240]
     now_iso = datetime.now(timezone.utc).isoformat()
     payload = {
         "entryId": clean_eid,
+        "scope": scope_val,
         "scopeHash": scope_hash,
         "serverUrl": (server_url or "").strip().rstrip("/"),
         "externalUsername": (external_username or "").strip(),
@@ -3217,11 +3262,14 @@ def record_external_workshop_collection(
         "category": category,
         "itemType": str(meta_in.get("itemType") or pkg_item.get("item_type") or "特殊道具").strip()[:32],
         "quality": quality,
+        "tags": tags_list,
         "pointPrice": _safe_int(meta_in.get("pointPrice"), 0, 0, 999999999),
         "redeemPrice": redeem_price,
         "worldName": str(meta_in.get("worldName") or pkg_meta.get("world_name") or "阿卡狄亚原服").strip()[:80],
-        "summary": str(meta_in.get("summary") or "").strip()[:240],
-        "rawContent": str(meta_in.get("rawContent") or up_item.get("content") or "").strip()[:16000],
+        "summary": summary_text,
+        "rawContent": raw_content_text,
+        "likesCount": _safe_int(meta_in.get("likesCount"), 0, 0, 999999999),
+        "downloadsCount": _safe_int(meta_in.get("downloadsCount"), 0, 0, 999999999),
         "snapshot": pkg,
         "collectedAt": now_iso,
         "source": "external",
@@ -3294,6 +3342,267 @@ def load_external_collected_ids(
                     ids.add(tail)
                 break
     return ids
+
+
+def serialize_external_license_as_local_workshop_item(rec: ArcadiaArchiveRecord) -> Optional[Dict[str, Any]]:
+    """将用户持久化的原插件服已收录归档记录（kind='ext_license'）还原为本地市场完整商品对象，
+    确保切换至墨屿本地服或退出原服离线后，已收录道具依然保存在本地市场中、支持筛选/看详情/兑换入袋。"""
+    try:
+        d = json.loads(rec.data_json or "{}")
+        if not isinstance(d, dict):
+            return None
+    except Exception:
+        return None
+    eid = str(d.get("entryId") or "").strip()
+    if not eid:
+        return None
+    name = str(d.get("name") or rec.title or "已收录道具").strip()[:160]
+    if not name:
+        return None
+
+    raw_content_text = str(d.get("rawContent") or "").strip()[:16000]
+    pkg = d.get("snapshot") if isinstance(d.get("snapshot"), dict) else {}
+    pkg_meta = pkg.get("meta") if isinstance(pkg.get("meta"), dict) else {}
+    pkg_item = pkg.get("item") if isinstance(pkg.get("item"), dict) else {}
+    pkg_disp = pkg.get("display") if isinstance(pkg.get("display"), dict) else {}
+    pkg_lore = pkg.get("lore") if isinstance(pkg.get("lore"), dict) else {}
+    if not raw_content_text:
+        raw_content_text = str(pkg_lore.get("raw_content") or "").strip()[:16000]
+
+    v1_xml = _parse_v1_xml_entry(raw_content_text) if raw_content_text else {}
+    raw_cat = str(
+        d.get("category")
+        or pkg_meta.get("product_category")
+        or v1_xml.get("category")
+        or pkg_item.get("category")
+        or ""
+    ).strip()
+    cat = _infer_standard_product_category(
+        raw_cat,
+        name,
+        f"{v1_xml.get('item_data', '')} {v1_xml.get('trigger_keywords', '')}",
+    )
+    item_type = str(
+        d.get("itemType")
+        or pkg_item.get("item_type")
+        or pkg_meta.get("item_type")
+        or "特殊道具"
+    ).strip()[:32] or "特殊道具"
+    quality = str(
+        d.get("quality")
+        or pkg_item.get("quality")
+        or pkg_meta.get("quality")
+        or v1_xml.get("quality")
+        or "普通"
+    ).strip()
+    if quality not in ARCADIA_QUALITIES:
+        quality = "普通"
+
+    raw_tags = d.get("tags") or pkg_meta.get("tags") or []
+    tags = [str(t).strip() for t in raw_tags if str(t).strip()][:16] if isinstance(raw_tags, list) else []
+    if not tags and v1_xml.get("trigger_keywords"):
+        tags = [
+            t.strip()
+            for t in re.split(r"[,，、;；\s]+", v1_xml["trigger_keywords"])
+            if t.strip()
+        ][:12]
+
+    author_name = str(d.get("authorName") or pkg_meta.get("author") or "原服作者").strip()
+    point_price = _safe_int(d.get("pointPrice"), 0, 0, 999999999)
+    redeem_price = _safe_int(
+        d.get("redeemPrice") if d.get("redeemPrice") is not None else pkg_meta.get("redeem_price", 0),
+        0,
+        0,
+        999999999,
+    )
+    summary = str(
+        d.get("summary")
+        or pkg_disp.get("summary")
+        or pkg_lore.get("mechanism_usage")
+        or v1_xml.get("item_data")
+        or v1_xml.get("core_effects")
+        or (raw_content_text[:220] if raw_content_text else "")
+    ).strip()[:240]
+
+    # 老记录如果 snapshot 为空但有 rawContent，自动还原结构化 package 供详情弹窗和离线兑换完整读取
+    if not pkg and v1_xml:
+        v1_effs = [
+            ln.strip().lstrip("-•·* ")
+            for ln in (v1_xml.get("core_effects") or "").splitlines()
+            if ln.strip()
+        ][:32]
+        pkg = {
+            "meta": {
+                "author": author_name,
+                "product_category": cat,
+                "redeem_price": redeem_price,
+                "point_price": point_price,
+                "tags": tags,
+            },
+            "item": {
+                "item_name": name,
+                "category": cat,
+                "item_type": item_type,
+                "quality": quality,
+                "effect": v1_effs,
+            },
+            "display": {
+                "summary": summary,
+                "description": (v1_xml.get("item_data") or summary).strip()[:4000],
+            },
+            "lore": {
+                "origin": (v1_xml.get("origin") or "").strip()[:1000],
+                "mechanism_usage": (v1_xml.get("mechanism_usage") or "").strip()[:4000],
+                "roleplay_scenarios": (v1_xml.get("roleplay_scenarios") or "").strip()[:3000],
+                "trigger_keywords": (v1_xml.get("trigger_keywords") or "").strip()[:600],
+                "ai_directive": (v1_xml.get("ai_directive") or "").strip()[:1500],
+                "raw_content": raw_content_text,
+            },
+        }
+    elif not pkg and raw_content_text:
+        pkg = {
+            "meta": {
+                "author": author_name,
+                "product_category": cat,
+                "redeem_price": redeem_price,
+                "point_price": point_price,
+                "tags": tags,
+            },
+            "item": {
+                "item_name": name,
+                "category": cat,
+                "item_type": item_type,
+                "quality": quality,
+                "effect": [],
+            },
+            "display": {"summary": summary, "description": raw_content_text[:4000]},
+            "lore": {"raw_content": raw_content_text},
+        }
+    elif pkg and raw_content_text and not pkg_lore.get("raw_content"):
+        pkg = {**pkg, "lore": {**pkg_lore, "raw_content": raw_content_text}}
+
+    scope_val = str(d.get("scope") or "workshop").strip()
+    if scope_val not in ("workshop", "default_item"):
+        scope_val = "workshop"
+    collected_at = str(
+        d.get("collectedAt")
+        or (rec.updated_at.isoformat() if rec.updated_at else "")
+        or (rec.created_at.isoformat() if rec.created_at else "")
+    )
+    return {
+        "id": eid,
+        "scope": scope_val,
+        "source": "local_cached",
+        "offlineCached": True,
+        "archiveRecordId": rec.id,
+        "externalServerUrl": str(d.get("serverUrl") or ""),
+        "externalUsername": str(d.get("externalUsername") or ""),
+        "authorUserId": "",
+        "authorName": author_name,
+        "isMine": False,
+        "name": name,
+        "productCategory": cat,
+        "itemType": item_type,
+        "quality": quality,
+        "tags": tags,
+        "pointPrice": point_price,
+        "redeemPrice": redeem_price,
+        "worldName": str(d.get("worldName") or pkg_meta.get("world_name") or "阿卡狄亚原服"),
+        "summary": summary,
+        "rawContent": raw_content_text,
+        "package": pkg,
+        "likesCount": _safe_int(d.get("likesCount"), 0, 0),
+        "dislikesCount": 0,
+        "downloadsCount": _safe_int(d.get("downloadsCount"), 0, 0),
+        "collectionsCount": 1,
+        "status": "published",
+        "revision": int(rec.revision or 1),
+        "myVote": "",
+        "owned": True,
+        "favorite": False,
+        "createdAt": collected_at,
+        "updatedAt": collected_at,
+    }
+
+
+def load_user_collected_external_workshop_items(
+    db: Session,
+    user_id: str,
+    *,
+    limit: int = 300,
+) -> List[Dict[str, Any]]:
+    """加载当前用户从任意原插件服务器收录并落盘本地的全部离线商品（离线/退出原服后依然永久保留）。"""
+    rows = list(
+        db.scalars(
+            select(ArcadiaArchiveRecord)
+            .where(
+                ArcadiaArchiveRecord.user_id == user_id,
+                ArcadiaArchiveRecord.kind == "ext_license",
+            )
+            .order_by(desc(ArcadiaArchiveRecord.updated_at))
+            .limit(max(1, min(500, int(limit or 300))))
+        ).all()
+    )
+    out: List[Dict[str, Any]] = []
+    seen_eids: set[str] = set()
+    for rec in rows:
+        item = serialize_external_license_as_local_workshop_item(rec)
+        if item is None:
+            continue
+        eid = item["id"]
+        if eid in seen_eids:
+            continue
+        seen_eids.add(eid)
+        out.append(item)
+    return out
+
+
+def find_user_collected_external_workshop_item(
+    db: Session,
+    user_id: str,
+    entry_id: str,
+) -> Optional[Dict[str, Any]]:
+    """按 entryId（或 archiveRecordId）精确查找用户已离线落盘的原服收录商品。"""
+    clean_id = (entry_id or "").strip()
+    if not clean_id:
+        return None
+    for item in load_user_collected_external_workshop_items(db, user_id, limit=500):
+        if item["id"] == clean_id or item.get("archiveRecordId") == clean_id:
+            return item
+    return None
+
+
+def delete_user_collected_external_workshop_item(
+    db: Session,
+    user_id: str,
+    entry_id: str,
+) -> int:
+    """将指定原服收录商品从当前用户的本地市场缓存中移出（不影响原插件服务器上的数据）。"""
+    clean_id = (entry_id or "").strip()
+    if not clean_id:
+        return 0
+    rows = list(
+        db.scalars(
+            select(ArcadiaArchiveRecord).where(
+                ArcadiaArchiveRecord.user_id == user_id,
+                ArcadiaArchiveRecord.kind == "ext_license",
+            )
+        ).all()
+    )
+    removed = 0
+    for rec in rows:
+        matched = rec.id == clean_id or rec.record_key.endswith(f":{clean_id}")
+        if not matched:
+            try:
+                d = json.loads(rec.data_json or "{}")
+                if isinstance(d, dict) and str(d.get("entryId") or "").strip() == clean_id:
+                    matched = True
+            except Exception:
+                pass
+        if matched:
+            db.delete(rec)
+            removed += 1
+    return removed
 
 
 def normalize_upstream_workshop_items(
@@ -3637,62 +3946,46 @@ def load_arcadia_archive_bundle(
             seen_ext_ids.add(eid)
             licenses.append(ext_lic)
 
-    acc_row = db.get(ArcadiaUserAccount, user.id)
-    ext_url = str(getattr(acc_row, "external_server_url", "") or "").strip() if acc_row else ""
-    ext_uname = str(getattr(acc_row, "external_username", "") or "").strip() if acc_row else ""
-    if ext_url:
-        scope_prefixes = [f"{make_external_scope_key(ext_url, ext_uname)}:"]
-        if ext_uname:
-            anon_p = f"{make_external_scope_key(ext_url, '')}:"
-            if anon_p not in scope_prefixes:
-                scope_prefixes.append(anon_p)
-        scope_cond = (
-            or_(*(ArcadiaArchiveRecord.record_key.like(f"{p}%") for p in scope_prefixes))
-            if len(scope_prefixes) > 1
-            else ArcadiaArchiveRecord.record_key.like(f"{scope_prefixes[0]}%")
-        )
-        ext_rows = list(
-            db.scalars(
-                select(ArcadiaArchiveRecord)
-                .where(
-                    ArcadiaArchiveRecord.user_id == user.id,
-                    ArcadiaArchiveRecord.kind == "ext_license",
-                    scope_cond,
-                )
-                .order_by(desc(ArcadiaArchiveRecord.updated_at))
-                .limit(100)
-            ).all()
-        )
-        for rec in ext_rows:
-            try:
-                d = json.loads(rec.data_json or "{}")
-                if not isinstance(d, dict):
-                    continue
-            except Exception:
-                continue
-            eid = str(d.get("entryId") or "").strip()
-            if not eid or eid in seen_ext_ids:
-                continue
-            seen_ext_ids.add(eid)
-            licenses.append(
-                {
-                    "entryId": eid,
-                    "name": str(d.get("name") or rec.title or "原服已收录道具"),
-                    "authorName": str(d.get("authorName") or ""),
-                    "category": str(d.get("category") or ""),
-                    "itemType": str(d.get("itemType") or "特殊道具"),
-                    "quality": str(d.get("quality") or "普通"),
-                    "pointPrice": _safe_int(d.get("pointPrice"), 0, 0, 999999999),
-                    "redeemPrice": _safe_int(d.get("redeemPrice"), 0, 0, 999999999),
-                    "worldName": str(d.get("worldName") or "阿卡狄亚原服"),
-                    "summary": str(d.get("summary") or ""),
-                    "rawContent": str(d.get("rawContent") or ""),
-                    "hasNewVersion": False,
-                    "snapshot": d.get("snapshot") if isinstance(d.get("snapshot"), dict) else {},
-                    "collectedAt": str(d.get("collectedAt") or (rec.updated_at.isoformat() if rec.updated_at else "")),
-                    "source": "external",
-                }
+    # 无论当前是否登录或已退出原插件服，始终加载该用户全部本地落盘的 ext_license 记录（绝不因离线/退出清空账号而丢失）
+    ext_rows = list(
+        db.scalars(
+            select(ArcadiaArchiveRecord)
+            .where(
+                ArcadiaArchiveRecord.user_id == user.id,
+                ArcadiaArchiveRecord.kind == "ext_license",
             )
+            .order_by(desc(ArcadiaArchiveRecord.updated_at))
+            .limit(200)
+        ).all()
+    )
+    for rec in ext_rows:
+        cached_item = serialize_external_license_as_local_workshop_item(rec)
+        if cached_item is None:
+            continue
+        eid = cached_item["id"]
+        if eid in seen_ext_ids:
+            continue
+        seen_ext_ids.add(eid)
+        licenses.append(
+            {
+                "entryId": eid,
+                "name": cached_item["name"],
+                "authorName": cached_item["authorName"],
+                "category": cached_item["productCategory"],
+                "itemType": cached_item["itemType"],
+                "quality": cached_item["quality"],
+                "pointPrice": cached_item["pointPrice"],
+                "redeemPrice": cached_item["redeemPrice"],
+                "worldName": cached_item["worldName"],
+                "summary": cached_item["summary"],
+                "rawContent": cached_item["rawContent"],
+                "hasNewVersion": False,
+                "snapshot": cached_item["package"],
+                "collectedAt": cached_item["updatedAt"],
+                "source": "local_cached",
+                "offlineCached": True,
+            }
+        )
 
     return {
         "chronicleCount": len(memory_bundle.get("storyEntries") or []),

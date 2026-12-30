@@ -508,7 +508,10 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
         _networkAuthHint = null;
         _sessionOwnedWorkshopKeys.removeWhere((k) => k.startsWith('external|'));
       });
-      _snack('已退出原插件服务器登录，已切换回墨屿本地服');
+      _snack('已退出原插件服务器并切换回墨屿本地服（已收录物品仍保留在本地市场中）');
+      if (_archiveData != null) {
+        unawaited(_loadArchive());
+      }
       if (_networkSubTab == 'channel') {
         unawaited(_loadChannelMessages());
       } else if (_networkSubTab == 'workshop' || _networkSubTab == 'mine') {
@@ -687,6 +690,9 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
         if (src == 'external' &&
             (errText.contains('401') || errText.contains('登录'))) {
           _networkAuthHint = '原插件服务器登录已失效或未登录，请点击上方「登录原插件服务器」重新验证。';
+        } else if (src == 'external') {
+          _networkAuthHint =
+              '原插件服务器暂时不可达，可点击上方「墨屿本地服」离线浏览并兑换已收录保存的物品。';
         }
       });
       _snack('加载工坊目录失败：$e', isError: true);
@@ -2828,15 +2834,17 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
             children: [
               for (final sc in const [
                 ('all', '全部来源'),
+                ('collected', '已收录'),
                 ('default_item', '主线目录'),
                 ('workshop', '玩家工坊'),
               ])
                 Padding(
                   padding: const EdgeInsets.only(right: 5),
                   child: _NetSubBtn(
+                    key: Key('arcadia_workshop_scope_${sc.$1}'),
                     label: sc.$2,
                     selected: _workshopScope == sc.$1,
-                    accent: _gold,
+                    accent: sc.$1 == 'collected' ? const Color(0xFF34D399) : _gold,
                     onTap: () {
                       setState(() => _workshopScope = sc.$1);
                       unawaited(_loadWorkshop(mineOnly: mineOnly));
@@ -3016,70 +3024,103 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
                                       ),
                                     )
                                   else
-                                    const Text(
-                                      '✓ 已收录',
-                                      style: TextStyle(
-                                        fontSize: 10.8,
-                                        fontWeight: FontWeight.w700,
-                                        color: Color(0xFF34D399),
-                                      ),
-                                    ),
-                                  InkWell(
-                                    borderRadius: BorderRadius.circular(6),
-                                    onTap: () => unawaited(_voteWorkshopItem(it, 'like')),
-                                    child: Padding(
+                                    Container(
                                       padding: const EdgeInsets.symmetric(
-                                        horizontal: 4,
+                                        horizontal: 6,
                                         vertical: 2,
                                       ),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFF34D399)
+                                            .withValues(alpha: 0.12),
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
                                       child: Text(
-                                        '👍 ${it.likesCount}',
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          color: it.myVote == 'like'
-                                              ? _rose
-                                              : tokens.secondaryText,
+                                        it.isLocalCached ? '✓ 已保存本地' : '✓ 已收录',
+                                        style: const TextStyle(
+                                          fontSize: 10.6,
+                                          fontWeight: FontWeight.w700,
+                                          color: Color(0xFF34D399),
                                         ),
                                       ),
                                     ),
-                                  ),
-                                  InkWell(
-                                    borderRadius: BorderRadius.circular(6),
-                                    onTap: () => unawaited(_voteWorkshopItem(it, 'dislike')),
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 4,
-                                        vertical: 2,
-                                      ),
-                                      child: Text(
-                                        '👎 ${it.dislikesCount}',
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          color: it.myVote == 'dislike'
-                                              ? const Color(0xFFF87171)
-                                              : tokens.secondaryText,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  if (it.source != 'external')
+                                  if (!it.isLocalCached) ...[
                                     InkWell(
                                       borderRadius: BorderRadius.circular(6),
-                                      onTap: () => unawaited(_toggleFavoriteWorkshopItem(it)),
+                                      onTap: () => unawaited(_voteWorkshopItem(it, 'like')),
                                       child: Padding(
                                         padding: const EdgeInsets.symmetric(
                                           horizontal: 4,
                                           vertical: 2,
                                         ),
-                                        child: Icon(
-                                          it.favorite
-                                              ? Icons.star_rounded
-                                              : Icons.star_border_rounded,
-                                          size: 16,
-                                          color: it.favorite
-                                              ? _gold
-                                              : tokens.secondaryText,
+                                        child: Text(
+                                          '👍 ${it.likesCount}',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            color: it.myVote == 'like'
+                                                ? _rose
+                                                : tokens.secondaryText,
+                                          ),
                                         ),
+                                      ),
+                                    ),
+                                    InkWell(
+                                      borderRadius: BorderRadius.circular(6),
+                                      onTap: () => unawaited(_voteWorkshopItem(it, 'dislike')),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 4,
+                                          vertical: 2,
+                                        ),
+                                        child: Text(
+                                          '👎 ${it.dislikesCount}',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            color: it.myVote == 'dislike'
+                                                ? const Color(0xFFF87171)
+                                                : tokens.secondaryText,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    if (it.source != 'external')
+                                      InkWell(
+                                        borderRadius: BorderRadius.circular(6),
+                                        onTap: () => unawaited(_toggleFavoriteWorkshopItem(it)),
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 4,
+                                            vertical: 2,
+                                          ),
+                                          child: Icon(
+                                            it.favorite
+                                                ? Icons.star_rounded
+                                                : Icons.star_border_rounded,
+                                            size: 16,
+                                            color: it.favorite
+                                                ? _gold
+                                                : tokens.secondaryText,
+                                          ),
+                                        ),
+                                      ),
+                                  ] else
+                                    TextButton.icon(
+                                      key: Key('arcadia_workshop_remove_cache_btn_${it.id}'),
+                                      style: TextButton.styleFrom(
+                                        visualDensity: VisualDensity.compact,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                        ),
+                                        foregroundColor: tokens.secondaryText,
+                                      ),
+                                      onPressed: () =>
+                                          unawaited(_removeLocalCollectedCache(it)),
+                                      icon: const Icon(
+                                        Icons.delete_outline_rounded,
+                                        size: 13.5,
+                                      ),
+                                      label: const Text(
+                                        '移出本地',
+                                        style: TextStyle(fontSize: 10.6),
                                       ),
                                     ),
                                   if (it.isMine)
@@ -3113,8 +3154,18 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
     );
   }
 
+  String _resolveItemRequestSource(ArcadiaWorkshopItem it) {
+    if (it.isLocalCached) return 'local';
+    if (it.source == 'external') {
+      return _profile.externalConnected ? 'external' : 'local';
+    }
+    return (_lastNetworkSource == 'external' && _profile.externalConnected)
+        ? 'external'
+        : 'local';
+  }
+
   Future<void> _openWorkshopItemDetail(ArcadiaWorkshopItem it) async {
-    final src = it.source == 'external' ? 'external' : _lastNetworkSource;
+    final src = _resolveItemRequestSource(it);
     await showDialog<void>(
       context: context,
       builder: (_) => _ArcadiaWorkshopDetailDialog(
@@ -3162,7 +3213,7 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
       _snack('请先在角色聊天会话中打开终端，再将道具兑换进角色背包', isError: true);
       return;
     }
-    final src = it.source == 'external' ? 'external' : _lastNetworkSource;
+    final src = _resolveItemRequestSource(it);
     try {
       final res = await TavernApiClient.instance.postJson(
         '/api/arcadia/workshop/${Uri.encodeComponent(it.id)}/redeem-to-bag',
@@ -3220,7 +3271,7 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
 
   Future<void> _collectWorkshopItem(ArcadiaWorkshopItem it) async {
     if (_collectingItemIds.contains(it.id)) return;
-    final src = it.source == 'external' ? 'external' : _lastNetworkSource;
+    final src = _resolveItemRequestSource(it);
     setState(() => _collectingItemIds.add(it.id));
     try {
       final res = await TavernApiClient.instance.postJson(
@@ -3273,17 +3324,21 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
       if (wbSynced && boundToSession) {
         _snack(
           alreadyOwned
-              ? '已同步《${it.name}》至当前角色世界书与「世界」词条'
-              : '已收录《${it.name}》，并同步写入当前角色世界书与「世界」词条！',
+              ? '已同步《${it.name}》至本地市场、当前角色世界书与「世界」词条'
+              : '已收录《${it.name}》并保存至本地市场（离线可用），同步写入世界书与「世界」词条！',
         );
       } else if (wbSynced) {
         _snack(
           alreadyOwned
-              ? '你已拥有《${it.name}》并已同步至「阿卡狄亚终端 · 物品设定集」世界书'
-              : '已永久收录《${it.name}》并写入「阿卡狄亚终端 · 物品设定集」世界书！',
+              ? '《${it.name}》已保存在本地市场并同步至「阿卡狄亚终端 · 物品设定集」世界书'
+              : '已收录《${it.name}》至本地市场（离线可用）并写入「阿卡狄亚终端 · 物品设定集」世界书！',
         );
       } else {
-        _snack(alreadyOwned ? '你已拥有《${it.name}》兑换权' : '已永久收录《${it.name}》兑换权快照');
+        _snack(
+          alreadyOwned
+              ? '你已拥有《${it.name}》并保存在本地市场'
+              : '已永久收录《${it.name}》并保存在本地市场（离线可用）',
+        );
       }
     } catch (e) {
       _snack('收录失败：$e', isError: true);
@@ -3295,7 +3350,7 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
   }
 
   Future<void> _voteWorkshopItem(ArcadiaWorkshopItem it, String vote) async {
-    final src = it.source == 'external' ? 'external' : _lastNetworkSource;
+    final src = _resolveItemRequestSource(it);
     try {
       final res = await TavernApiClient.instance.postJson(
         '/api/arcadia/workshop/${Uri.encodeComponent(it.id)}/vote?vote=$vote&source=${Uri.encodeQueryComponent(src)}',
@@ -3338,6 +3393,50 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
       _snack(fav ? '已收藏《${it.name}》' : '已取消收藏《${it.name}》');
     } catch (e) {
       _snack('收藏操作失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _removeLocalCollectedCache(ArcadiaWorkshopItem it) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('移出本地已收录市场', style: TextStyle(fontSize: 15)),
+        content: Text(
+          '确定要将《${it.name}》从本地市场移除吗？（仅移除本机离线收录缓存，不影响原插件服务器或已放入角色背包的物品）',
+          style: const TextStyle(fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFFDC2626),
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认移出'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await TavernApiClient.instance.deleteJson(
+        '/api/arcadia/workshop/${Uri.encodeComponent(it.id)}/collected-cache',
+      );
+      if (!mounted) return;
+      setState(() {
+        _workshopItems = _workshopItems.where((x) => x.id != it.id).toList();
+        _sessionOwnedWorkshopKeys.remove(_workshopOwnedCacheKey('local', it.id));
+        _sessionOwnedWorkshopKeys.remove(_workshopOwnedCacheKey('external', it.id));
+      });
+      if (_archiveData != null) {
+        unawaited(_loadArchive());
+      }
+      _snack('已将《${it.name}》移出本地已收录市场');
+    } catch (e) {
+      _snack('移出失败：$e', isError: true);
     }
   }
 
@@ -4324,7 +4423,10 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
               ),
               subtitle: Text(
                 [
-                  if (licItem.source == 'external') '原插件服',
+                  if (licItem.isLocalCached)
+                    '本地已保存'
+                  else if (licItem.source == 'external')
+                    '原插件服',
                   licItem.quality,
                   if (licItem.productCategory.trim().isNotEmpty)
                     licItem.productCategory.trim(),
@@ -6033,7 +6135,9 @@ class _ArcadiaWorkshopDetailDialogState
                       ),
                     if (_item.owned)
                       _metaPill(
-                        '✓ 已收录兑换权',
+                        _item.isLocalCached
+                            ? '✓ 已保存本地市场（离线可用）'
+                            : '✓ 已收录兑换权',
                         const Color(0xFF34D399),
                         const Color(0xFF34D399).withValues(alpha: 0.12),
                         const Color(0xFF34D399).withValues(alpha: 0.4),
@@ -6269,52 +6373,54 @@ class _ArcadiaWorkshopDetailDialogState
           alignment: WrapAlignment.end,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            TextButton(
-              onPressed: _busyAction
-                  ? null
-                  : () async {
-                      setState(() => _busyAction = true);
-                      final updated = await widget.onVote(_item, 'like');
-                      if (mounted) {
-                        setState(() {
-                          if (updated != null) _item = updated;
-                          _busyAction = false;
-                        });
-                      }
-                    },
-              child: Text(
-                '👍 ${_item.likesCount}',
-                style: TextStyle(
-                  fontSize: 11.5,
-                  color: _item.myVote == 'like'
-                      ? widget.roseColor
-                      : tokens.secondaryText,
+            if (!_item.isLocalCached) ...[
+              TextButton(
+                onPressed: _busyAction
+                    ? null
+                    : () async {
+                        setState(() => _busyAction = true);
+                        final updated = await widget.onVote(_item, 'like');
+                        if (mounted) {
+                          setState(() {
+                            if (updated != null) _item = updated;
+                            _busyAction = false;
+                          });
+                        }
+                      },
+                child: Text(
+                  '👍 ${_item.likesCount}',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: _item.myVote == 'like'
+                        ? widget.roseColor
+                        : tokens.secondaryText,
+                  ),
                 ),
               ),
-            ),
-            TextButton(
-              onPressed: _busyAction
-                  ? null
-                  : () async {
-                      setState(() => _busyAction = true);
-                      final updated = await widget.onVote(_item, 'dislike');
-                      if (mounted) {
-                        setState(() {
-                          if (updated != null) _item = updated;
-                          _busyAction = false;
-                        });
-                      }
-                    },
-              child: Text(
-                '👎 ${_item.dislikesCount}',
-                style: TextStyle(
-                  fontSize: 11.5,
-                  color: _item.myVote == 'dislike'
-                      ? const Color(0xFFF87171)
-                      : tokens.secondaryText,
+              TextButton(
+                onPressed: _busyAction
+                    ? null
+                    : () async {
+                        setState(() => _busyAction = true);
+                        final updated = await widget.onVote(_item, 'dislike');
+                        if (mounted) {
+                          setState(() {
+                            if (updated != null) _item = updated;
+                            _busyAction = false;
+                          });
+                        }
+                      },
+                child: Text(
+                  '👎 ${_item.dislikesCount}',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: _item.myVote == 'dislike'
+                        ? const Color(0xFFF87171)
+                        : tokens.secondaryText,
+                  ),
                 ),
               ),
-            ),
+            ],
             if (!_item.owned)
               OutlinedButton(
                 onPressed: _busyAction

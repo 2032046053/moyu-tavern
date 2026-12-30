@@ -238,6 +238,67 @@ def _strip_cot_details_for_history(content: str) -> str:
     return _MULTI_BLANK_LINE_RE.sub("\n\n", cleaned).strip()
 
 
+_LORE_SCAN_TECH_BLOCK_RE = re.compile(
+    r"<(status|statusblock|status_block|updatevariable|update_variable|variables|mvu|mvu_state|arcadia_state|"
+    r"story_state|moyu_choices|summary|img_prompt|style|script|svg|details|"
+    r"dice|dice_calculation|dice_roll|roll|roll_result|calculation|calc|judge|judgment|verdict|skill_check|combat_calc|"
+    r"检定|判定|骰子|骰子计算|骰子检定)\b[^>]*>[\s\S]*?</\1\s*>",
+    re.IGNORECASE,
+)
+_LORE_SCAN_UNCLOSED_TECH_RE = re.compile(
+    r"<(?:status|statusblock|status_block|updatevariable|update_variable|variables|mvu|mvu_state|arcadia_state|"
+    r"story_state|moyu_choices|img_prompt)\b[^>]*>[\s\S]*$",
+    re.IGNORECASE,
+)
+_LORE_SCAN_CODE_FENCE_RE = re.compile(
+    r"```(?:status|json|yaml|yml|html|xml|css|js|javascript|mvu|arcadia)\b[\s\S]*?```",
+    re.IGNORECASE,
+)
+_LORE_SCAN_HTML_TABLE_PANEL_RE = re.compile(
+    r"<(table|div|section|aside)\b[^>]*(?:class|id|style)\s*=\s*[\"'][^\"']*(?:status|panel|hud|card|stat|sheet|bar|mvu|arcadia)[^\"']*[\"'][^>]*>[\s\S]*?</\1\s*>",
+    re.IGNORECASE,
+)
+
+
+def strip_non_prose_for_lore_scan(content: str) -> str:
+    """专供世界书动态关键词扫描使用的纯正文提取器（绝不影响发给模型的对话历史）：
+    剥离最近消息中仍保留的 <status>、状态栏块、MVU/变量更新指令、<details> 折叠面板、
+    HTML 注释/样式/脚本、JSON/YAML/HTML 状态代码块与 CoT 思维链，
+    彻底防止隐藏状态栏或技术标签里的旧名词把整本世界书误唤醒。
+    """
+    text = str(content or "")
+    if not text.strip():
+        return ""
+    text = _HISTORY_COT_BLOCK_RE.sub("", text)
+    text = _HISTORY_UNCLOSED_COT_RE.sub("", text)
+    text = _HISTORY_STRAY_COT_CLOSE_RE.sub("", text)
+    # 先移除嵌套的折叠块/状态块/变量更新块/样式脚本块（最多 3 轮处理嵌套标签）
+    for _ in range(3):
+        next_text = _LORE_SCAN_TECH_BLOCK_RE.sub("", text)
+        if next_text == text:
+            break
+        text = next_text
+    text = _LORE_SCAN_UNCLOSED_TECH_RE.sub("", text)
+    text = _LORE_SCAN_CODE_FENCE_RE.sub("", text)
+    text = _LORE_SCAN_HTML_TABLE_PANEL_RE.sub("", text)
+    text = _HTML_COMMENT_RE.sub("", text)
+    text = _HISTORY_STATUS_RE.sub("", text)
+    return _MULTI_BLANK_LINE_RE.sub("\n\n", text).strip()
+
+
+def build_lore_scan_history(history: List[Dict[str, Any]]) -> List[Dict[str, str]]:
+    """按条构造与 history 索引严格对齐的纯正文扫描历史副本，供世界书按 scanDepth 精准扫描。"""
+    out: List[Dict[str, str]] = []
+    for item in history or ():
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "user")
+        raw = str(item.get("content") or "")
+        prose = strip_non_prose_for_lore_scan(raw) if role == "assistant" else _HTML_COMMENT_RE.sub("", raw).strip()
+        out.append({"role": role, "content": prose})
+    return out
+
+
 def clean_prompt_history(history, keep_recent=4, filters=()):
     """清理发往模型的历史对话副本（绝不改动数据库展示原文）：
     - 所有 assistant 历史消息均始终剥离 <think>/<thinking>/<tucao>/<konatan_planning~>/<moyu_choices>/<story_state>

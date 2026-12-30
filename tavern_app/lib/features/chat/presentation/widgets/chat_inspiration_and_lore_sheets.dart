@@ -202,7 +202,9 @@ class _HitEntryTile extends StatelessWidget {
             Text(
               item.isStatic
                   ? '触发方式：常驻设定'
-                  : '命中关键词：「${item.matchedKeyword}」',
+                  : item.triggerMode == 'recursion'
+                      ? '递归唤醒：「${item.matchedKeyword}」${item.triggerSource.isNotEmpty ? ' · ${item.triggerSource}' : ''}'
+                      : '命中关键词：「${item.matchedKeyword}」${item.triggerSource.isNotEmpty ? ' · ${item.triggerSource}' : ''}',
               style: TextStyle(
                 fontSize: 11.5,
                 fontWeight: FontWeight.w600,

@@ -31,6 +31,10 @@ class WorldbookHitItem {
     this.bookTitle = '',
     this.zone = 'dynamic',
     this.matchedKeyword = '',
+    this.triggerMode = '',
+    this.recursionDepth = 0,
+    this.triggeredBy = '',
+    this.triggerSource = '',
     this.tokens = 0,
     this.excerpt = '',
   });
@@ -39,6 +43,10 @@ class WorldbookHitItem {
   final String bookTitle;
   final String zone; // static | dynamic
   final String matchedKeyword;
+  final String triggerMode; // static | direct | recursion | agent
+  final int recursionDepth;
+  final String triggeredBy;
+  final String triggerSource;
   final int tokens;
   final String excerpt;
 
@@ -50,6 +58,10 @@ class WorldbookHitItem {
       bookTitle: (json['bookTitle'] ?? '').toString(),
       zone: (json['zone'] ?? 'dynamic').toString(),
       matchedKeyword: (json['matchedKeyword'] ?? '').toString(),
+      triggerMode: (json['triggerMode'] ?? '').toString(),
+      recursionDepth: (json['recursionDepth'] as num?)?.toInt() ?? 0,
+      triggeredBy: (json['triggeredBy'] ?? '').toString(),
+      triggerSource: (json['triggerSource'] ?? '').toString(),
       tokens: (json['tokens'] as num?)?.toInt() ?? 0,
       excerpt: (json['excerpt'] ?? '').toString(),
     );

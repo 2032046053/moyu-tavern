@@ -435,3 +435,244 @@ async def test_card_zero_budget_and_zero_scan_depth_import_and_migration():
             assert by_id["wb_legacy_2048"]["tokenBudget"] == 16384
             assert by_id["wb_custom_4096"]["tokenBudget"] == 4096
             assert by_id["wb_custom_4096"]["scanDepth"] == 12
+
+
+def test_no_false_dynamic_worldbook_hits_from_static_recursion_or_hidden_status_blocks():
+    """复现并根治远古 Bug：正文不出现关键词时，绝不能被常驻设定正文、跨书正文、或最近消息隐藏状态栏/变量/折叠面板误唤醒动态世界书。"""
+    vtb_entries = [
+        {
+            "id": "st_world",
+            "title": "世界观总览",
+            "keywords": "常驻设定",
+            "isConstant": True,
+            "order": 10,
+            "bookId": "wb_vtb",
+            "bookTitle": "---VTB拍卖",
+            "bookLoadMode": "hybrid",
+            "scanDepth": 8,
+            "recursive": True,
+            "content": "故事背景中存在神秘猎捕组织与地下拍卖场，使用硬币交易，涉及VTB明前奶绿。",
+        },
+        {
+            "id": "st_rules",
+            "title": "暗黑规则总纲",
+            "keywords": "常驻设定",
+            "isConstant": True,
+            "order": 20,
+            "bookId": "wb_vtb",
+            "bookTitle": "---VTB拍卖",
+            "bookLoadMode": "hybrid",
+            "scanDepth": 8,
+            "recursive": True,
+            "content": "组织在偏僻仓库使用魅惑香水、催情粉雾将猎物调教成肉便器。",
+        },
+        {
+            "id": "dyn_org",
+            "title": "神秘猎捕组织",
+            "keywords": "组织, 猎捕组织",
+            "isConstant": False,
+            "order": 100,
+            "bookId": "wb_vtb",
+            "bookTitle": "---VTB拍卖",
+            "bookLoadMode": "hybrid",
+            "scanDepth": 8,
+            "recursive": True,
+            "content": "非法组织在城郊破旧仓库设有据点，使用特殊硬币竞拍。",
+        },
+        {
+            "id": "dyn_auction",
+            "title": "地下拍卖场",
+            "keywords": "仓库, 地下拍卖场",
+            "isConstant": False,
+            "order": 110,
+            "bookId": "wb_vtb",
+            "bookTitle": "---VTB拍卖",
+            "bookLoadMode": "hybrid",
+            "scanDepth": 8,
+            "recursive": True,
+            "content": "隐藏在破旧仓库地下的华丽拍卖大厅，流通硬币。",
+        },
+        {
+            "id": "dyn_coin",
+            "title": "硬币",
+            "keywords": "硬币",
+            "isConstant": False,
+            "order": 120,
+            "bookId": "wb_vtb",
+            "bookTitle": "---VTB拍卖",
+            "bookLoadMode": "hybrid",
+            "scanDepth": 8,
+            "recursive": True,
+            "content": "组织内部流通的唯一货币，外形类似小号游戏币。",
+        },
+        {
+            "id": "dyn_prey",
+            "title": "猎物与货物",
+            "keywords": "肉便器, 猎物",
+            "isConstant": False,
+            "order": 130,
+            "bookId": "wb_vtb",
+            "bookTitle": "---VTB拍卖",
+            "bookLoadMode": "hybrid",
+            "scanDepth": 8,
+            "recursive": True,
+            "content": "被捕获后的V被统称为货物或猎物。",
+        },
+        {
+            "id": "dyn_nailv",
+            "title": "V-明前奶绿",
+            "keywords": "明前奶绿, 奶绿",
+            "isConstant": False,
+            "order": 140,
+            "bookId": "wb_vtb",
+            "bookTitle": "---VTB拍卖",
+            "bookLoadMode": "hybrid",
+            "scanDepth": 8,
+            "recursive": True,
+            "content": "明前奶绿详尽人物档案。",
+        },
+        {
+            "id": "dyn_perfume",
+            "title": "催情与控制道具",
+            "keywords": "魅惑香水",
+            "isConstant": False,
+            "order": 150,
+            "bookId": "wb_vtb",
+            "bookTitle": "---VTB拍卖",
+            "bookLoadMode": "hybrid",
+            "scanDepth": 8,
+            "recursive": True,
+            "content": "包括针对雌性的魅惑香水与控制装置。",
+        },
+    ]
+
+    # 1. 纯日常对话（正文未提任何关键词）：常驻设定正文绝不连锁引爆任何动态词条！
+    hits_clean: list = []
+    build_tavern_messages(
+        char_name="VTB拍卖会",
+        char_title="场景卡",
+        system_persona="沉浸剧情",
+        user_name="小糖",
+        user_persona="",
+        enable_status_bar=True,
+        initial_location="花店",
+        current_affinity=70,
+        candidate_lore_entries=vtb_entries,
+        history=[
+            {"role": "user", "content": "早安，今天花店阳光真好，帮我修剪一下白玫瑰吧。"},
+            {"role": "assistant", "content": "早安，我已经把剪刀和丝带准备好了，这就开始修剪。"},
+            {"role": "user", "content": "顺便泡一壶花茶吧。"},
+        ],
+        lore_hits_out=hits_clean,
+    )
+    dyn_hits_1 = [h for h in hits_clean if h["zone"] == "dynamic"]
+    stat_hits_1 = [h for h in hits_clean if h["zone"] == "static"]
+    assert len(stat_hits_1) == 2
+    assert dyn_hits_1 == [], f"纯日常正文不应误触发任何动态词条，实际命中：{dyn_hits_1}"
+
+    # 2. 正文仍无关键词，但上一条 assistant 末尾带 <status>/<UpdateVariable>/<details>面板/JSON 代码块：
+    #    隐藏技术块绝不能误触发动态世界书，同时发给模型的消息仍保留最近 status 格式！
+    hits_status: list = []
+    noisy_assistant = (
+        "茶壶已经冒出热气，淡淡的玫瑰香气在柜台间散开。\n"
+        '<status>{"timeText":"午后","location":"城郊仓库附近","mood":"平静","affinity":72,"innerThought":"警惕神秘猎捕组织与明前奶绿"}</status>\n'
+        "<UpdateVariable>硬币: 30; 魅惑香水: 1; 状态: 肉便器</UpdateVariable>\n"
+        "<details><summary>状态栏面板</summary>地下拍卖场 仓库 魅惑香水 明前奶绿</details>\n"
+        '```json\n{"npc": "明前奶绿", "item": "魅惑香水", "coin": "硬币"}\n```'
+    )
+    msgs_status = build_tavern_messages(
+        char_name="VTB拍卖会",
+        char_title="场景卡",
+        system_persona="沉浸剧情",
+        user_name="小糖",
+        user_persona="",
+        enable_status_bar=True,
+        initial_location="花店",
+        current_affinity=70,
+        candidate_lore_entries=vtb_entries,
+        history=[
+            {"role": "user", "content": "泡一壶玫瑰花茶。"},
+            {"role": "assistant", "content": noisy_assistant},
+            {"role": "user", "content": "嗯，真香，再来一块曲奇。"},
+        ],
+        lore_hits_out=hits_status,
+    )
+    dyn_hits_2 = [h for h in hits_status if h["zone"] == "dynamic"]
+    assert dyn_hits_2 == [], f"隐藏状态栏/变量/折叠面板绝不应误触发动态世界书，实际命中：{dyn_hits_2}"
+    # 确认发给模型的历史仍正常保留最近 4 条内的 <status>（仅扫描语料剥离，不破坏模型格式延续）
+    assert any("<status>" in m["content"] for m in msgs_status if m["role"] == "assistant")
+
+    # 3. 跨书递归严格隔离：A 书《阿卡狄亚物品集》的动态词条命中后，其正文提及“组织/明前奶绿”，绝不跨书唤醒 B 书《---VTB拍卖》！
+    other_book_entry = {
+        "id": "arc_1",
+        "title": "流光偏转项链",
+        "keywords": "偏转项链",
+        "isConstant": False,
+        "order": 90,
+        "bookId": "wb_arcadia",
+        "bookTitle": "阿卡狄亚终端 · 物品设定集",
+        "bookLoadMode": "hybrid",
+        "scanDepth": 8,
+        "recursive": True,
+        "content": "佩戴后可防御神秘猎捕组织在仓库里的魅惑香水，也能保护明前奶绿。",
+    }
+    hits_cross: list = []
+    build_tavern_messages(
+        char_name="VTB拍卖会",
+        char_title="场景卡",
+        system_persona="沉浸剧情",
+        user_name="小糖",
+        user_persona="",
+        enable_status_bar=False,
+        initial_location="花店",
+        current_affinity=70,
+        candidate_lore_entries=[*vtb_entries, other_book_entry],
+        history=[{"role": "user", "content": "我把偏转项链戴在脖子上试了试。"}],
+        lore_hits_out=hits_cross,
+    )
+    dyn_titles_cross = {h["title"] for h in hits_cross if h["zone"] == "dynamic"}
+    assert dyn_titles_cross == {"流光偏转项链"}
+
+    # 4. 正文真实提到“神秘猎捕组织”时：精准直接命中 + 同书合法递归 + 精确归因来源
+    hits_real: list = []
+    build_tavern_messages(
+        char_name="VTB拍卖会",
+        char_title="场景卡",
+        system_persona="沉浸剧情",
+        user_name="小糖",
+        user_persona="",
+        enable_status_bar=False,
+        initial_location="花店",
+        current_affinity=70,
+        candidate_lore_entries=vtb_entries,
+        history=[{"role": "user", "content": "昨晚我在新闻里听说那个神秘猎捕组织又活动了。"}],
+        lore_hits_out=hits_real,
+    )
+    by_title_real = {h["title"]: h for h in hits_real if h["zone"] == "dynamic"}
+    assert "神秘猎捕组织" in by_title_real
+    assert by_title_real["神秘猎捕组织"]["triggerMode"] == "direct"
+    assert by_title_real["神秘猎捕组织"]["triggerSource"] == "最新发言正文"
+    assert "地下拍卖场" in by_title_real
+    assert by_title_real["地下拍卖场"]["triggerMode"] == "recursion"
+    assert by_title_real["地下拍卖场"]["triggeredBy"] == "神秘猎捕组织"
+    assert "V-明前奶绿" not in by_title_real
+    assert "催情与控制道具" not in by_title_real
+
+    # 5. 关闭该书递归（recursive=False）时，正文提及“神秘猎捕组织”只唤醒该条本身，不再连锁唤醒《地下拍卖场》和《硬币》
+    no_rec_entries = [{**e, "recursive": False} for e in vtb_entries]
+    hits_no_rec: list = []
+    build_tavern_messages(
+        char_name="VTB拍卖会",
+        char_title="场景卡",
+        system_persona="沉浸剧情",
+        user_name="小糖",
+        user_persona="",
+        enable_status_bar=False,
+        initial_location="花店",
+        current_affinity=70,
+        candidate_lore_entries=no_rec_entries,
+        history=[{"role": "user", "content": "昨晚我在新闻里听说那个神秘猎捕组织又活动了。"}],
+        lore_hits_out=hits_no_rec,
+    )
+    assert [h["title"] for h in hits_no_rec if h["zone"] == "dynamic"] == ["神秘猎捕组织"]
+

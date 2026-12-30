@@ -3,7 +3,13 @@ from typing import Any, Dict, List, Optional
 from .model_context import enforce_prompt_budget, estimate_messages_tokens
 from .history_memory import build_history_memory_with_hits
 from .lorebook_engine import resolve_lorebook_zones, summarize_lorebook_hits
-from .macro_and_status import apply_regex_scripts, clean_prompt_history, expand_macros, split_card_prompt_scripts
+from .macro_and_status import (
+    apply_regex_scripts,
+    build_lore_scan_history,
+    clean_prompt_history,
+    expand_macros,
+    split_card_prompt_scripts,
+)
 from .story_studio import (
     STORY_STATE_PROTOCOL_PROMPT,
     STORY_STATE_PROTOCOL_PROMPT_NO_AFFINITY,
@@ -377,7 +383,9 @@ def build_tavern_messages(
                 depth=depth, char_name=char_name, user_name=user_name,
             ) or item["content"]
 
-    lore_scan_history = clean_history if clean_history else history
+    # 专供世界书关键词扫描的纯正文历史副本（剥离所有 <status>/状态栏/MVU变量/HTML面板/代码块/<details>折叠块），
+    # 彻底防止最近几轮消息末尾隐藏状态栏里的角色名、物品名或地名把无关世界书全部误唤醒；发给模型的 clean_history 保持不变。
+    lore_scan_history = build_lore_scan_history(clean_history)
     max_scan_depth = 8
     for _ce in candidate_lore_entries:
         if isinstance(_ce, dict):

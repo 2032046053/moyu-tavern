@@ -16,6 +16,7 @@ from app.core.database import Base, SessionLocal, engine, run_lightweight_migrat
 from app.core.security import create_access_token, hash_password
 from app.main import app
 from app.models.entities import (
+    ArcadiaUserAccount,
     Character,
     ChatMemoryEntry,
     ChatMessageEntity,
@@ -1961,6 +1962,176 @@ async def test_arcadia_manual_protagonist_and_supporting_role_switch_persists_ac
         assert len([c for c in chars_synced if c["role"] == "protagonist"]) == 1
         nailv_after = next(c for c in chars_synced if c["name"] == "奶绿")
         assert nailv_after["role"] != "protagonist"
+
+
+@pytest.mark.asyncio
+async def test_arcadia_collected_external_items_persist_in_local_market_when_offline(monkeypatch):
+    """回归：原插件服收录后的物品必须永久保存在本地市场中，退出原服/离线后依然可见、可按分类/已收录筛选、可看详情、可离线兑换入袋且可按需移出。"""
+    uid, headers, char_id = _seed_vtb_auction_scenario("offline_local_market")
+    with SessionLocal() as db:
+        acc = db.get(ArcadiaUserAccount, uid)
+        if acc is None:
+            user_obj = db.get(User, uid)
+            acc = arcadia_service.ensure_arcadia_user_account(db, user_obj)
+        acc.dilong_points = 200
+        db.commit()
+
+    online_flag = {"online": True}
+    v1_items = [
+        {
+            "id": "ext_v1_deflect",
+            "name": "商品: 偏转立场",
+            "authorName": "zc610873289",
+            "category": "商品",
+            "content": (
+                "<Item_Name>\n阿卡狄亚·流光偏转宝石项链\n"
+                "<Item_Data>\n外观形态：常态下表现为一条工艺精美的奢华项链。\n"
+                "<Core_Effects>\n- 自动偏转来袭弹道与物理冲击\n"
+                "<Price>\n38 狄隆"
+            ),
+            "likeCount": 2,
+            "dislikeCount": 0,
+            "updatedAt": "2026-12-30T01:00:00Z",
+        },
+        {
+            "id": "ext_v1_wardrobe",
+            "name": "商品: 万变衣橱",
+            "authorName": "zc610873289",
+            "category": "装备",
+            "content": (
+                "<Item_Name>\n阿卡狄亚幻形衣·手镯核心\n"
+                "<Item_Data>\n外观形态：核心为一只通体幽蓝的珠宝手镯，可随心幻化任意服饰。\n"
+                "<Core_Effects>\n- 一念切换预设服装与材质触感\n"
+                "<Price>\n0 狄隆"
+            ),
+            "likeCount": 1,
+            "dislikeCount": 0,
+            "updatedAt": "2026-12-30T02:00:00Z",
+        },
+    ]
+
+    async def _fake_proxy(*, base_url: str, path: str, method: str = "GET", token: str = "", body=None, timeout: float = 12.0):
+        if not online_flag["online"]:
+            raise AssertionError(f"离线后绝不应再访问原插件服务器: {method} {path}")
+        if path == "/api/health":
+            return {"ok": True, "status": 200, "data": {"ok": True, "service": "arcadia-item-workshop", "version": "0.1.0"}}
+        if path == "/api/auth/login":
+            return {"ok": True, "status": 200, "data": {"token": "tok_sssss_off", "user": {"id": "u_s", "username": "sssss", "points": 0}}}
+        if path == "/api/auth/logout":
+            return {"ok": True, "status": 200, "data": {"ok": True}}
+        if path == "/api/auth/me":
+            return {"ok": True, "status": 200, "data": {"user": {"id": "u_s", "username": "sssss", "points": 0}}}
+        if path.startswith("/api/worldbook/workshop?") and method == "GET":
+            return {"ok": True, "status": 200, "data": {"items": v1_items, "total": len(v1_items)}}
+        if path.endswith("/download") and method == "POST":
+            return {"ok": True, "status": 200, "data": {"ok": True}}
+        return {"ok": False, "status": 404, "data": {"error": "Not found"}}
+
+    monkeypatch.setattr(arcadia_service, "proxy_external_arcadia_request", _fake_proxy)
+    monkeypatch.setattr("app.api.arcadia_routes.proxy_external_arcadia_request", _fake_proxy)
+    monkeypatch.setattr(arcadia_service, "validate_public_arcadia_server_url", lambda u: u.strip().rstrip("/"))
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. 在原插件服登录并收录两件物品
+        lg = await client.post(
+            "/api/arcadia/external/login",
+            headers=headers,
+            json={"serverUrl": "http://154.36.164.139:8787", "username": "sssss", "password": "Password123!"},
+        )
+        assert lg.status_code == 200, lg.text
+        w_ext = await client.get("/api/arcadia/workshop?source=external", headers=headers)
+        assert w_ext.status_code == 200
+        ext_map = {x["id"]: x for x in w_ext.json()["items"]}
+
+        for eid in ("ext_v1_deflect", "ext_v1_wardrobe"):
+            c_res = await client.post(
+                f"/api/arcadia/workshop/{eid}/collect",
+                headers=headers,
+                json={
+                    "source": "external",
+                    "characterId": char_id,
+                    "free": True,
+                    "expectedPrice": 0,
+                    "externalItem": ext_map[eid],
+                },
+            )
+            assert c_res.status_code == 200, c_res.text
+
+        # 2. 退出原插件服并彻底断网离线
+        lo = await client.post("/api/arcadia/external/logout", headers=headers)
+        assert lo.status_code == 200
+        online_flag["online"] = False
+
+        # 3. 离线访问本地市场（auto/local）-> 两件收录物品必须完整存在且置前展示
+        w_loc = await client.get("/api/arcadia/workshop?source=auto", headers=headers)
+        assert w_loc.status_code == 200, w_loc.text
+        loc_data = w_loc.json()
+        assert loc_data["source"] == "local"
+        assert loc_data["cachedExternalCount"] >= 2
+        loc_map = {x["id"]: x for x in loc_data["items"]}
+        assert "ext_v1_deflect" in loc_map and loc_map["ext_v1_deflect"]["source"] == "local_cached"
+        assert loc_map["ext_v1_deflect"]["owned"] is True
+        assert "ext_v1_wardrobe" in loc_map and loc_map["ext_v1_wardrobe"]["source"] == "local_cached"
+        assert loc_map["ext_v1_wardrobe"]["owned"] is True
+
+        # 4. 离线按「已收录」/分类/关键词筛选全部精准命中
+        w_col = await client.get("/api/arcadia/workshop?source=local&scope=collected", headers=headers)
+        assert w_col.status_code == 200
+        col_ids = {x["id"] for x in w_col.json()["items"]}
+        assert {"ext_v1_deflect", "ext_v1_wardrobe"}.issubset(col_ids)
+        assert all(x["owned"] is True for x in w_col.json()["items"])
+
+        w_cat = await client.get("/api/arcadia/workshop?source=local&productCategory=装备&q=万变衣橱", headers=headers)
+        assert w_cat.status_code == 200
+        assert [x["id"] for x in w_cat.json()["items"]] == ["ext_v1_wardrobe"]
+
+        # 5. 离线状态下「档案 → 已收录兑换权」依然完整保留（不受 logout 清空 external_username 影响）
+        arc = await client.get(f"/api/arcadia/archive?characterId={char_id}", headers=headers)
+        assert arc.status_code == 200
+        arc_lic_ids = {x["entryId"] for x in arc.json()["licenses"]}
+        assert {"ext_v1_deflect", "ext_v1_wardrobe"}.issubset(arc_lic_ids)
+
+        # 6. 离线查看详情不报错，返回完整解析后的结构化 package 与核心效果
+        det = await client.get("/api/arcadia/workshop/ext_v1_deflect?source=local", headers=headers)
+        assert det.status_code == 200, det.text
+        det_item = det.json()["item"]
+        assert det_item["name"] == "商品: 偏转立场"
+        assert "自动偏转来袭弹道与物理冲击" in str(det_item.get("package") or "")
+
+        # 7. 离线直接兑换进背包：0 狄隆免费入袋（即使前端传 source=external 也能自动优雅降级本地兑换）
+        r_free = await client.post(
+            "/api/arcadia/workshop/ext_v1_wardrobe/redeem-to-bag",
+            headers=headers,
+            json={"characterId": char_id, "source": "external"},
+        )
+        assert r_free.status_code == 200, r_free.text
+        assert r_free.json()["offlineRedeemed"] is True
+        assert r_free.json()["points"] == 200
+        bag_names_1 = [it["name"] for it in r_free.json()["state"]["characters"][0]["items"]]
+        assert "商品: 万变衣橱" in bag_names_1
+
+        # 8. 离线兑换 38 狄隆收费道具：扣除本地终端狄隆余额（200 -> 162）并放入背包
+        r_paid = await client.post(
+            "/api/arcadia/workshop/ext_v1_deflect/redeem-to-bag",
+            headers=headers,
+            json={"characterId": char_id, "source": "local"},
+        )
+        assert r_paid.status_code == 200, r_paid.text
+        assert r_paid.json()["points"] == 162
+        bag_names_2 = [it["name"] for it in r_paid.json()["state"]["characters"][0]["items"]]
+        assert "商品: 偏转立场" in bag_names_2
+
+        # 9. 离线点赞返回友好 400；移出本地缓存后该条消失、另一条不受影响
+        v_off = await client.post("/api/arcadia/workshop/ext_v1_deflect/vote?vote=like&source=local", headers=headers)
+        assert v_off.status_code == 400
+        rm_res = await client.delete("/api/arcadia/workshop/ext_v1_wardrobe/collected-cache", headers=headers)
+        assert rm_res.status_code == 200
+        w_after = await client.get("/api/arcadia/workshop?source=local&scope=collected", headers=headers)
+        after_ids = {x["id"] for x in w_after.json()["items"]}
+        assert "ext_v1_wardrobe" not in after_ids
+        assert "ext_v1_deflect" in after_ids
+
 
 
 

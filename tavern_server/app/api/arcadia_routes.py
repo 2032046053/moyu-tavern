@@ -51,15 +51,18 @@ from ..services.arcadia_service import (
     classify_external_arcadia_protocol,
     cleanup_accidental_external_entry,
     compute_creator_profile,
+    delete_user_collected_external_workshop_item,
     detect_external_arcadia_protocol,
     ensure_arcadia_user_account,
     ensure_default_workshop_seeded,
     export_arcadia_item_to_worldbook,
     extract_upstream_license_items,
     filter_workshop_items,
+    find_user_collected_external_workshop_item,
     get_arcadia_upstream_snapshot,
     load_arcadia_archive_bundle,
     load_external_collected_ids,
+    load_user_collected_external_workshop_items,
     login_external_arcadia_server,
     normalize_arcadia_session_state,
     normalize_upstream_chat_messages,
@@ -451,7 +454,7 @@ def save_arcadia_session_state_route(
 
 @router.get("/workshop")
 async def list_arcadia_workshop(
-    scope: str = Query(default="all"),  # all | workshop | default_item
+    scope: str = Query(default="all"),  # all | collected | workshop | default_item
     productCategory: str = Query(default=""),
     itemType: str = Query(default=""),
     quality: str = Query(default=""),
@@ -525,7 +528,7 @@ async def list_arcadia_workshop(
                 return None
 
             async def _fetch_workshop_page() -> Optional[Dict[str, Any]]:
-                if not (scope in ("all", "workshop") or mine):
+                if not (scope in ("all", "workshop", "collected") or mine):
                     return None
                 params: Dict[str, Any] = {"limit": up_limit, "offset": offset}
                 if mine:
@@ -667,6 +670,23 @@ async def list_arcadia_workshop(
                 )
                 ext_items.extend(def_items)
 
+            # 当筛选「已收录」时，把当前原服账号本地已持久化的收录条目也补并进来（避免原服翻页漏显示），且只保留 owned=True
+            if scope == "collected" and not mine:
+                ext_origin_norm = ext_base.strip().rstrip("/").lower()
+                ext_user_low = ext_user.strip().lower()
+                seen_ws_cur = {x["id"] for x in ext_items}
+                for cached_row in load_user_collected_external_workshop_items(db, current_user.id):
+                    c_url = str(cached_row.get("externalServerUrl") or "").strip().rstrip("/").lower()
+                    c_user = str(cached_row.get("externalUsername") or "").strip().lower()
+                    if ext_origin_norm and c_url and c_url != ext_origin_norm:
+                        continue
+                    if ext_user_low and c_user and c_user != ext_user_low:
+                        continue
+                    if cached_row["id"] not in seen_ws_cur:
+                        seen_ws_cur.add(cached_row["id"])
+                        ext_items.append({**cached_row, "source": "external", "owned": True})
+                ext_items = [x for x in ext_items if x.get("owned")]
+
             # 无论原插件服是 v2 还是 v1，最终统一做一次严格本地过滤与去重，彻底杜绝切换分类/品质标签后仍返回无关商品
             ext_items = filter_workshop_items(
                 ext_items,
@@ -694,6 +714,27 @@ async def list_arcadia_workshop(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         except Exception as exc:
+            # 当用户查看「已收录」而原插件服临时离线不可达时，自动降级返回本地收录缓存确保离线仍可用
+            if scope == "collected" and not mine:
+                offline_items = filter_workshop_items(
+                    load_user_collected_external_workshop_items(db, current_user.id),
+                    product_category=productCategory,
+                    item_type=itemType,
+                    quality=quality,
+                    tag=tag,
+                    q=q,
+                    mine=False,
+                )
+                return {
+                    "ok": True,
+                    "source": "local",
+                    "offlineFallback": True,
+                    "total": len(offline_items),
+                    "limit": limit,
+                    "offset": offset,
+                    "points": int(acc.dilong_points or 0),
+                    "items": offline_items[offset : offset + limit],
+                }
             raise HTTPException(
                 status_code=502,
                 detail=f"无法连接原插件服务器兑换中心：{sanitize_upstream_error_text(str(exc), fallback='网络异常')[:180]}",
@@ -712,72 +753,99 @@ async def list_arcadia_workshop(
             "items": ext_items[:limit],
         }
 
+    # ── 墨屿本地服市场（永久合并用户从原插件服收录落盘到本地的离线道具，离线/退出原服永不丢失） ──
     stmt = select(ArcadiaWorkshopEntry).where(ArcadiaWorkshopEntry.status == "published")
-    if scope in ("workshop", "default_item"):
-        stmt = stmt.where(ArcadiaWorkshopEntry.entry_scope == scope)
     if mine:
         stmt = stmt.where(ArcadiaWorkshopEntry.author_user_id == current_user.id)
-    if productCategory.strip() and productCategory.strip() != "全部":
-        stmt = stmt.where(ArcadiaWorkshopEntry.product_category == productCategory.strip())
-    if itemType.strip() and itemType.strip() != "全部":
-        stmt = stmt.where(ArcadiaWorkshopEntry.item_type == itemType.strip())
-    if quality.strip() and quality.strip() != "全部":
-        stmt = stmt.where(ArcadiaWorkshopEntry.quality == quality.strip())
-
-    if sort == "likes_desc":
-        stmt = stmt.order_by(desc(ArcadiaWorkshopEntry.likes_count), desc(ArcadiaWorkshopEntry.updated_at))
-    elif sort == "downloads_desc":
-        stmt = stmt.order_by(desc(ArcadiaWorkshopEntry.downloads_count), desc(ArcadiaWorkshopEntry.updated_at))
-    elif sort == "oldest":
-        stmt = stmt.order_by(ArcadiaWorkshopEntry.created_at.asc())
-    else:
-        stmt = stmt.order_by(desc(ArcadiaWorkshopEntry.updated_at))
-
     all_rows = list(db.scalars(stmt).all())
-    q_low = q.strip().lower()
-    tag_clean = tag.strip()
-    filtered: List[ArcadiaWorkshopEntry] = []
-    for row in all_rows:
-        try:
-            r_tags = json.loads(row.tags_json or "[]")
-        except Exception:
-            r_tags = []
-        if tag_clean and tag_clean not in r_tags:
-            continue
-        if q_low:
-            hay = f"{row.name} {row.author_name} {row.summary} {row.world_name} {' '.join(str(t) for t in r_tags)}".lower()
-            if q_low not in hay:
-                continue
-        filtered.append(row)
-
-    total = len(filtered)
-    page_rows = filtered[offset : offset + limit]
-    entry_ids = [r.id for r in page_rows]
+    all_entry_ids = [r.id for r in all_rows]
     inter_map: Dict[str, ArcadiaWorkshopInteraction] = {}
-    if entry_ids:
+    if all_entry_ids:
         inters = db.scalars(
             select(ArcadiaWorkshopInteraction).where(
                 ArcadiaWorkshopInteraction.user_id == current_user.id,
-                ArcadiaWorkshopInteraction.entry_id.in_(entry_ids),
+                ArcadiaWorkshopInteraction.entry_id.in_(all_entry_ids),
             )
         ).all()
         inter_map = {i.entry_id: i for i in inters}
+
+    merged_local: List[Dict[str, Any]] = []
+    seen_local_ids: set[str] = set()
+
+    # 1. 先放入从原插件服收录并保存在本地市场的离线副本（置前优先展示，支持离线看详情与直接兑换入袋）
+    cached_ext_items: List[Dict[str, Any]] = []
+    if not mine:
+        cached_ext_items = load_user_collected_external_workshop_items(db, current_user.id)
+        for c_it in cached_ext_items:
+            cid = str(c_it.get("id") or "")
+            if cid and cid not in seen_local_ids:
+                seen_local_ids.add(cid)
+                merged_local.append(c_it)
+
+    # 2. 再合并墨屿本地市场原生主线目录与本地工坊条目
+    for row in all_rows:
+        if row.id in seen_local_ids:
+            continue
+        seen_local_ids.add(row.id)
+        merged_local.append(
+            serialize_workshop_entry(
+                row,
+                interaction=inter_map.get(row.id),
+                current_user_id=current_user.id,
+            )
+        )
+
+    # 3. 来源范围筛选（all | collected | workshop | default_item）
+    if scope == "collected":
+        merged_local = [it for it in merged_local if bool(it.get("owned"))]
+    elif scope in ("workshop", "default_item"):
+        merged_local = [it for it in merged_local if str(it.get("scope") or "workshop") == scope]
+
+    # 4. 统一多维精准筛选（分类 / 子类 / 品质 / 标签 / 关键词）
+    filtered_items = filter_workshop_items(
+        merged_local,
+        product_category=productCategory,
+        item_type=itemType,
+        quality=quality,
+        tag=tag,
+        q=q,
+        mine=mine,
+    )
+
+    # 5. 排序（newest 默认确保刚收录到本地市场的物品排在前列）
+    if sort == "likes_desc":
+        filtered_items.sort(
+            key=lambda x: (int(x.get("likesCount") or 0), str(x.get("updatedAt") or "")),
+            reverse=True,
+        )
+    elif sort == "downloads_desc":
+        filtered_items.sort(
+            key=lambda x: (int(x.get("downloadsCount") or 0), str(x.get("updatedAt") or "")),
+            reverse=True,
+        )
+    elif sort == "oldest":
+        filtered_items.sort(key=lambda x: str(x.get("createdAt") or x.get("updatedAt") or ""))
+    else:
+        filtered_items.sort(
+            key=lambda x: (
+                1 if x.get("offlineCached") else 0,
+                str(x.get("updatedAt") or x.get("createdAt") or ""),
+            ),
+            reverse=True,
+        )
+
+    total = len(filtered_items)
+    page_items = filtered_items[offset : offset + limit]
 
     return {
         "ok": True,
         "source": "local",
         "total": total,
+        "cachedExternalCount": len(cached_ext_items),
         "limit": limit,
         "offset": offset,
         "points": int(acc.dilong_points or 0),
-        "items": [
-            serialize_workshop_entry(
-                r,
-                interaction=inter_map.get(r.id),
-                current_user_id=current_user.id,
-            )
-            for r in page_rows
-        ],
+        "items": page_items,
     }
 
 
@@ -794,9 +862,9 @@ async def get_arcadia_workshop_item_detail(
     acc = ensure_arcadia_user_account(db, current_user)
     use_external = (
         source == "external"
-        or (source == "auto" and bool((acc.external_server_url or "").strip()))
+        or (source == "auto" and bool((acc.external_server_url or "").strip() and (acc.external_token or "").strip()))
     )
-    if use_external and (acc.external_server_url or "").strip():
+    if use_external and (acc.external_server_url or "").strip() and (acc.external_token or "").strip():
         ext_base = (acc.external_server_url or "").strip().rstrip("/")
         ext_tok = (acc.external_token or "").strip()
         ext_user = (acc.external_username or "").strip()
@@ -852,7 +920,14 @@ async def get_arcadia_workshop_item_detail(
                     "source": "external",
                     "item": norm_list[0],
                 }
-        # 部分 v1/旧版原插件服未暴露单条 GET 详情接口，优雅告知前端使用列表内已解析的完整内容
+        # 若原服无单条详情接口，优先检查当前用户是否已有本地离线收录副本，否则优雅回退列表快照
+        cached_ext_hit = find_user_collected_external_workshop_item(db, current_user.id, entry_id)
+        if cached_ext_hit is not None:
+            return {
+                "ok": True,
+                "source": "external",
+                "item": {**cached_ext_hit, "source": "external"},
+            }
         return {
             "ok": True,
             "source": "external",
@@ -862,6 +937,14 @@ async def get_arcadia_workshop_item_detail(
 
     row = db.get(ArcadiaWorkshopEntry, entry_id)
     if row is None or row.status != "published":
+        # 离线/本地服分支：若为从原插件服收录落盘到本地市场的离线副本，直接返回完整详情
+        cached_ext = find_user_collected_external_workshop_item(db, current_user.id, entry_id)
+        if cached_ext is not None:
+            return {
+                "ok": True,
+                "source": "local_cached",
+                "item": cached_ext,
+            }
         raise HTTPException(status_code=404, detail="兑换中心商品不存在或已下架")
     inter = db.scalar(
         select(ArcadiaWorkshopInteraction).where(
@@ -1005,6 +1088,20 @@ async def publish_arcadia_workshop_item(
     }
 
 
+@router.delete("/workshop/{entry_id}/collected-cache")
+def remove_local_collected_workshop_cache(
+    entry_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """将从原插件服收录保存至本地市场的离线副本移出本地缓存（不影响原插件服务器上的作品）。"""
+    removed = delete_user_collected_external_workshop_item(db, current_user.id, entry_id)
+    if removed <= 0:
+        raise HTTPException(status_code=404, detail="本地市场未找到该已收录物品缓存")
+    db.commit()
+    return {"ok": True, "removedCount": removed, "entryId": entry_id}
+
+
 @router.delete("/workshop/{entry_id}")
 async def delete_arcadia_workshop_item(
     entry_id: str,
@@ -1142,6 +1239,11 @@ async def vote_arcadia_workshop_item(
 
     entry = db.get(ArcadiaWorkshopEntry, entry_id)
     if entry is None or entry.status != "published":
+        if find_user_collected_external_workshop_item(db, current_user.id, entry_id) is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="该物品为原插件服离线收录副本，请连接原插件服务器后再点赞或点踩",
+            )
         raise HTTPException(status_code=404, detail="作品不存在或已下架")
     inter = _get_or_create_interaction(db, current_user.id, entry.id)
     prev = inter.vote
@@ -1178,6 +1280,11 @@ def toggle_arcadia_favorite(
 ):
     entry = db.get(ArcadiaWorkshopEntry, entry_id)
     if entry is None or entry.status != "published":
+        if find_user_collected_external_workshop_item(db, current_user.id, entry_id) is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="该物品已永久保存在本地市场，无需重复收藏",
+            )
         raise HTTPException(status_code=404, detail="作品不存在")
     inter = _get_or_create_interaction(db, current_user.id, entry.id)
     inter.favorite = not bool(inter.favorite)
@@ -1326,6 +1433,39 @@ async def collect_arcadia_workshop_item(
 
     entry = db.get(ArcadiaWorkshopEntry, entry_id)
     if entry is None or entry.status != "published":
+        cached_ext = find_user_collected_external_workshop_item(db, current_user.id, entry_id)
+        if cached_ext is not None:
+            pkg_c = cached_ext.get("package") if isinstance(cached_ext.get("package"), dict) else {}
+            wb_payload_c = build_workshop_item_worldbook_payload(
+                name=str(cached_ext["name"]),
+                item_meta=cached_ext,
+                package=pkg_c,
+                raw_content=str(cached_ext.get("rawContent") or ""),
+                origin_label=f"本地已收录市场 · {cached_ext.get('worldName') or '阿卡狄亚原服'}",
+            )
+            updated_state_c, wb_res_c = sync_collected_workshop_item_to_session(
+                db,
+                current_user,
+                entry_id=str(cached_ext["id"]),
+                item_payload=wb_payload_c,
+                character_id=req.characterId,
+                source="local_cached",
+            )
+            db.commit()
+            resp_cached: Dict[str, Any] = {
+                "ok": True,
+                "source": "local_cached",
+                "alreadyOwned": True,
+                "owned": True,
+                "points": int(acc.dilong_points or 0),
+                "worldbookSynced": bool(wb_res_c.get("ok")),
+                "worldbookTitle": wb_res_c.get("worldbookTitle") or "阿卡狄亚终端 · 物品设定集",
+                "boundToSession": bool(wb_res_c.get("boundToSession")),
+                "item": cached_ext,
+            }
+            if updated_state_c is not None:
+                resp_cached["state"] = updated_state_c
+            return resp_cached
         raise HTTPException(status_code=404, detail="作品不存在或已下架")
     try:
         entry_pkg = json.loads(entry.package_json or "{}")
@@ -1501,9 +1641,19 @@ async def redeem_arcadia_item_to_bag(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """扣除单次兑换价狄隆，直接将工坊/主线道具实体兑换进当前角色会话的背包中（全面兼容原插件联机服 v1/v2 与本地服）。"""
+    """扣除单次兑换价狄隆，直接将工坊/主线道具实体兑换进当前角色会话的背包中（全面兼容原插件联机服 v1/v2、本地服与离线已收录缓存）。"""
     acc = ensure_arcadia_user_account(db, current_user, commit=False)
-    if _resolve_network_source(acc, req.source) == "external":
+    req_src_norm = (req.source or "auto").strip().lower()
+    has_ext_login = bool((acc.external_server_url or "").strip() and (acc.external_token or "").strip())
+    # 若用户已退出原服离线，但此前已将该物品收录落盘到本地市场，自动优雅走本地离线兑换而非报错 401
+    if req_src_norm == "external" and not has_ext_login:
+        if find_user_collected_external_workshop_item(db, current_user.id, entry_id) is not None:
+            resolved_src = "local"
+        else:
+            resolved_src = _resolve_network_source(acc, req.source)
+    else:
+        resolved_src = _resolve_network_source(acc, req.source)
+    if resolved_src == "external":
         ch, sess = _get_or_create_session(db, current_user, req.characterId, commit=True)
         # 在向原服发起扣款或扣除本地狄隆前，先校验目标角色已存在，杜绝扣款后落袋失败
         base_state = normalize_arcadia_session_state(getattr(sess, "arcadia_state_json", "{}"), ch, current_user)
@@ -1726,7 +1876,109 @@ async def redeem_arcadia_item_to_bag(
 
     entry = db.get(ArcadiaWorkshopEntry, entry_id)
     if entry is None or entry.status != "published":
-        raise HTTPException(status_code=404, detail="道具不存在或已下架")
+        # 本地/离线兜底：优先查找用户从原插件服收录并保存在本地市场的离线副本，实现彻底离线兑换入袋！
+        cached_ext = find_user_collected_external_workshop_item(db, current_user.id, entry_id)
+        if cached_ext is None:
+            raise HTTPException(status_code=404, detail="道具不存在或已下架")
+        ch, sess = _get_or_create_session(db, current_user, req.characterId, commit=False)
+        base_state = normalize_arcadia_session_state(getattr(sess, "arcadia_state_json", "{}"), ch, current_user)
+        state, _ = hydrate_arcadia_state_from_database(db, current_user, ch, sess, base_state, force_refresh=False)
+        chars = state.get("characters") or []
+        target_char = next(
+            (c for c in chars if req.targetRoleCharId and c.get("id") == req.targetRoleCharId),
+            chars[0] if chars else None,
+        )
+        if target_char is None:
+            raise HTTPException(status_code=400, detail="当前会话未初始化角色列表")
+
+        price = max(0, int(cached_ext.get("redeemPrice") or 0))
+        if price > 0:
+            deduct_res = db.execute(
+                update(ArcadiaUserAccount)
+                .where(
+                    ArcadiaUserAccount.user_id == current_user.id,
+                    ArcadiaUserAccount.dilong_points >= price,
+                )
+                .values(dilong_points=ArcadiaUserAccount.dilong_points - price)
+            )
+            if int(deduct_res.rowcount or 0) == 0:
+                db.rollback()
+                fresh_acc = ensure_arcadia_user_account(db, current_user)
+                raise HTTPException(
+                    status_code=402,
+                    detail=f"狄隆余额不足（单次兑换需 {price} 狄隆，当前 {int(fresh_acc.dilong_points or 0)}）",
+                )
+            db.refresh(acc)
+            _append_ledger(
+                db,
+                user_id=current_user.id,
+                kind="redeem",
+                amount=-price,
+                balance_after=int(acc.dilong_points or 0),
+                label=f"本地离线兑换：{cached_ext['name']}",
+                extra={"entryId": cached_ext["id"], "characterId": ch.id, "source": "local_cached"},
+            )
+
+        pkg_c = cached_ext.get("package") if isinstance(cached_ext.get("package"), dict) else {}
+        item_blk_c = pkg_c.get("item") if isinstance(pkg_c.get("item"), dict) else {}
+        wb_payload_c = build_workshop_item_worldbook_payload(
+            name=str(cached_ext["name"]),
+            item_meta=cached_ext,
+            package=pkg_c,
+            raw_content=str(cached_ext.get("rawContent") or ""),
+            origin_label=f"兑换自本地已收录市场 · {cached_ext.get('worldName') or '阿卡狄亚原服'}",
+        )
+        desc_parts_c = [str(wb_payload_c.get("description") or "").strip()]
+        if str(wb_payload_c.get("mechanismUsage") or "").strip() and len(desc_parts_c[0]) < 160:
+            desc_parts_c.append(str(wb_payload_c["mechanismUsage"]).strip()[:360])
+        full_desc_c = "\n".join(p for p in desc_parts_c if p)[:1200]
+        new_item_c = {
+            "id": f"itm_{uuid.uuid4().hex[:10]}",
+            "name": str(cached_ext["name"]),
+            "category": str(wb_payload_c.get("category") or cached_ext.get("productCategory") or "道具"),
+            "itemType": str(wb_payload_c.get("itemType") or cached_ext.get("itemType") or "特殊道具"),
+            "quality": str(wb_payload_c.get("quality") or cached_ext.get("quality") or "普通"),
+            "quantity": int(item_blk_c.get("quantity") or 1),
+            "unit": str(item_blk_c.get("unit") or "件"),
+            "value": price,
+            "state": "完美",
+            "durability": 100,
+            "maxDurability": 100,
+            "slot": str(item_blk_c.get("slot") or ""),
+            "description": full_desc_c,
+            "effects": list(wb_payload_c.get("effects") or []),
+            "origin": str(wb_payload_c.get("origin") or f"兑换自本地已收录市场 · {cached_ext.get('worldName') or '阿卡狄亚原服'}"),
+            "locked": False,
+            "equipped": False,
+        }
+        target_char.setdefault("items", []).append(new_item_c)
+        state["enabled"] = True
+        state["injectToPrompt"] = True
+        sess.arcadia_state_json = json.dumps(state, ensure_ascii=False)
+        synced_state_c, wb_res_c = sync_collected_workshop_item_to_session(
+            db,
+            current_user,
+            entry_id=str(cached_ext["id"]),
+            item_payload=wb_payload_c,
+            character_id=req.characterId,
+            source="local_cached",
+        )
+        if synced_state_c is not None:
+            state = synced_state_c
+        db.commit()
+        db.refresh(acc)
+        return {
+            "ok": True,
+            "source": "local_cached",
+            "offlineRedeemed": True,
+            "collected": True,
+            "worldbookSynced": bool(wb_res_c.get("ok")),
+            "worldbookTitle": wb_res_c.get("worldbookTitle") or "阿卡狄亚终端 · 物品设定集",
+            "points": int(acc.dilong_points or 0),
+            "addedItem": new_item_c,
+            "targetCharacterName": target_char.get("name") or "",
+            "state": state,
+        }
     # 付费工坊条目必须先收录兑换权（或为原作者本人/免费条目/默认主线条目）才允许兑换实物，杜绝绕过收录费白嫖
     is_paid_workshop = (
         entry.entry_scope == "workshop"

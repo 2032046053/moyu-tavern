@@ -635,5 +635,82 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('本地市场支持已收录筛选标签、展示已离线保存的原服物品卡片与详情且窄屏零溢出', (tester) async {
+      final cachedItem = ArcadiaWorkshopItem(
+        id: 'ext_cached_deflect',
+        name: '商品: 偏转立场',
+        scope: 'workshop',
+        source: 'local_cached',
+        authorName: 'zc610873289',
+        productCategory: '饰品',
+        itemType: '特殊道具',
+        quality: '传说',
+        pointPrice: 0,
+        redeemPrice: 38,
+        worldName: '阿卡狄亚原服',
+        summary: '外观形态：常态下表现为一条工艺精美的奢华项链。',
+        rawContent: '<Item_Name>\n阿卡狄亚·流光偏转宝石项链',
+        owned: true,
+        package: const <String, dynamic>{
+          'item': <String, dynamic>{
+            'effect': <String>['自动偏转来袭弹道与物理冲击'],
+          },
+          'display': <String, dynamic>{
+            'description': '外观形态：常态下表现为一条工艺精美的奢华项链，内置微型立场核心。',
+          },
+        },
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTavernTheme(TavernThemePreset.starlightOracle),
+          home: Scaffold(
+            body: SizedBox(
+              width: 320,
+              height: 680,
+              child: ArcadiaTerminalView(
+                characterId: 'char_vtb',
+                accentColor: const Color(0xFFF472B6),
+                initialTab: 'network',
+                bootstrapLoaderOverride: (_, __) async =>
+                    _mockFullArcadiaBootstrap(extConnected: false),
+                initialWorkshopItemsOverride: <ArcadiaWorkshopItem>[cachedItem],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 切换到兑换中心子页签
+      final wsTab = find.text('兑换中心');
+      await tester.ensureVisible(wsTab);
+      await tester.tap(wsTab);
+      await tester.pumpAndSettle();
+
+      // 1. 来源筛选条包含「已收录」按钮，卡片展示「✓ 已保存本地」与「移出本地」，隐藏远程点赞/点踩
+      expect(find.byKey(const Key('arcadia_workshop_scope_collected')),
+          findsOneWidget);
+      expect(find.text('商品: 偏转立场'), findsOneWidget);
+      expect(find.text('✓ 已保存本地'), findsOneWidget);
+      expect(
+        find.byKey(const Key('arcadia_workshop_remove_cache_btn_ext_cached_deflect')),
+        findsOneWidget,
+      );
+      expect(find.text('👍 0'), findsNothing);
+      expect(tester.takeException(), isNull);
+
+      // 2. 点击详情按钮，弹出完整离线详情弹窗且展示本地市场徽章
+      await tester.tap(
+        find.byKey(const Key('arcadia_workshop_detail_btn_ext_cached_deflect')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('arcadia_workshop_detail_dialog')),
+          findsOneWidget);
+      expect(find.text('✓ 已保存本地市场（离线可用）'), findsOneWidget);
+      expect(find.text('自动偏转来袭弹道与物理冲击'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
   });
 }

@@ -2690,8 +2690,14 @@ class _BoundWorldbookCard extends StatelessWidget {
                   final n = int.tryParse(v ?? '');
                   return n == null || n < f.$3 || n > f.$4 ? '范围 ${f.$3}–${f.$4}' : null;
                 }, onSaved: (v) => values[f.$1] = int.parse(v!)),
-          StatefulBuilder(builder: (_, refresh) => SwitchListTile(title: const Text('递归触发'),
-              value: recursive, onChanged: (v) => refresh(() => recursive = v))),
+          StatefulBuilder(builder: (_, refresh) => SwitchListTile(
+              title: const Text('递归触发'),
+              subtitle: const Text(
+                '允许本轮命中的同书动态词条连锁唤醒关联词条（常驻设定不参与误触发）',
+                style: TextStyle(fontSize: 11),
+              ),
+              value: recursive,
+              onChanged: (v) => refresh(() => recursive = v))),
         ]))), actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
           TextButton(onPressed: () {
             if (key.currentState!.validate()) { key.currentState!.save(); Navigator.pop(ctx, true); }

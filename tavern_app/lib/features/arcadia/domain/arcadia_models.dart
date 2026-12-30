@@ -1995,6 +1995,9 @@ class ArcadiaWorkshopItem {
   final String updatedAt;
   final Map<String, dynamic> package;
 
+  /// 是否为从原插件服收录后永久保存在本地市场的离线副本
+  bool get isLocalCached => source == 'local_cached';
+
   Map<String, dynamic> get _pkgItem => package['item'] is Map
       ? Map<String, dynamic>.from(package['item'] as Map)
       : const <String, dynamic>{};

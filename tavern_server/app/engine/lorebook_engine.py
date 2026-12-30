@@ -280,7 +280,28 @@ def resolve_lorebook_zones(
         book_usage[book] = book_usage.get(book, 0) + tokens
         return True
 
-    scan_buffer = ""
+    def _book_scope_key(entry: Dict[str, Any]) -> str:
+        bid = entry.get("bookId")
+        if bid not in (None, ""):
+            return str(bid)
+        return "__default_book__"
+
+    def _find_matched_message_offset(entry: Dict[str, Any], msgs: List[Dict[str, Any]]) -> Tuple[Optional[int], str]:
+        """从最新消息往前定位真实命中关键词的消息偏移（0=最新条，1=前一条…）与命中词。"""
+        for rev_idx, msg in enumerate(reversed(msgs)):
+            m_txt = str(msg.get("content") or "")
+            if not m_txt:
+                continue
+            if _entry_matches_buffer(entry, m_txt):
+                return rev_idx, _first_matched_keyword(entry, m_txt)
+        joined = "\n".join(str(m.get("content") or "") for m in msgs)
+        return None, _first_matched_keyword(entry, joined)
+
+    # 递归扫描缓冲区按书隔离：book_key -> [(source_title, source_content), ...]
+    # 铁律：静态常驻词条（蓝灯，如世界观总览/背景介绍）默认绝不灌入动态递归缓冲区，
+    # 杜绝“正文里一个关键词没出现，却被常驻词条正文像多米诺骨牌一样把整本世界书全炸出来”的远古 Bug！
+    # （仅当单条静态词条显式声明 allowStaticRecursion=True 时才允许参与同书递归。）
+    book_rec_sources: Dict[str, List[Tuple[str, str]]] = {}
 
     for _, entry in static_candidates:
         content = str(entry.get("content") or "").strip()
@@ -290,14 +311,21 @@ def resolve_lorebook_zones(
         static_selected.append(entry)
         if not ignores_budget:
             used_static += len(content)
-        if not bool(entry.get("preventRecursion")):
-            scan_buffer += "\n" + content
+        if (
+            bool(entry.get("allowStaticRecursion"))
+            and entry.get("recursive", True) is not False
+            and not bool(entry.get("preventRecursion"))
+        ):
+            bkey = _book_scope_key(entry)
+            book_rec_sources.setdefault(bkey, []).append(
+                (str(entry.get("title") or "常驻设定").strip()[:80], content)
+            )
 
-    # 2. 动态区：基于最近对话 + 静态区内容进行关键词匹配与递归激活
+    # 2. 动态区：depth=0 仅基于对话正文关键词匹配；depth>=1 仅由上一轮同书新激活的动态词条正文触发递归
     # 若启用了 P2 原生 AI 语义世界书（agent_selected_keys is not None），
     # 处于 agent_managed_keys 内的绿灯条目改由语义决策精准放行，未接管条目仍沿用原生关键词触发。
     activated_dynamic_indices: Set[int] = set()
-    agent_activated_indices: Set[int] = set()
+    activation_meta: Dict[int, Dict[str, Any]] = {}
     managed_set = agent_managed_keys or set()
 
     def _entry_composite_key(entry: Dict[str, Any]) -> str:
@@ -310,12 +338,22 @@ def resolve_lorebook_zones(
             ekey = _entry_composite_key(entry)
             if ekey in agent_selected_keys:
                 activated_dynamic_indices.add(orig_idx)
-                agent_activated_indices.add(orig_idx)
-                if not bool(entry.get("preventRecursion")):
-                    scan_buffer += "\n" + str(entry.get("content") or "")
+                activation_meta[orig_idx] = {
+                    "_agentActivated": True,
+                    "_triggerMode": "agent",
+                    "_matchedKeyword": "AI语义唤醒",
+                    "_recursionDepth": 0,
+                    "_triggeredByTitle": "",
+                    "_matchedMessageOffset": None,
+                }
+                if entry.get("recursive", True) is not False and not bool(entry.get("preventRecursion")):
+                    bkey = _book_scope_key(entry)
+                    book_rec_sources.setdefault(bkey, []).append(
+                        (str(entry.get("title") or "设定").strip()[:80], str(entry.get("content") or ""))
+                    )
 
     for depth in range(max_recursion_depth + 1):
-        next_contents: List[str] = []
+        next_rec_sources: Dict[str, List[Tuple[str, str]]] = {}
         for orig_idx, entry in dynamic_candidates:
             if orig_idx in activated_dynamic_indices:
                 continue
@@ -325,29 +363,127 @@ def resolve_lorebook_zones(
             min_depth = _recursion_delay_depth(entry)
             if depth < min_depth:
                 continue
-            if history is None:
-                base_source = recent_messages_text
-            else:
-                sd = _effective_scan_depth(entry)
-                base_source = (
-                    ""
-                    if sd <= 0
-                    else "\n".join(str(m.get("content") or "") for m in history[-sd:])
-                )
+
+            bkey = _book_scope_key(entry)
             allow_rec = entry.get("recursive", True) is not False and not bool(entry.get("excludeRecursion"))
-            source = (base_source + "\n" + scan_buffer) if (allow_rec and scan_buffer) else base_source
-            if _entry_matches_buffer(entry, source):
-                activated_dynamic_indices.add(orig_idx)
-                if not bool(entry.get("preventRecursion")):
-                    next_contents.append(str(entry.get("content") or ""))
-        if not next_contents:
+            book_sources = book_rec_sources.get(bkey) or []
+
+            if depth == 0:
+                # 第 0 轮严格只扫描对话正文（不混入常驻世界书正文，彻底杜绝零关键词误炸！）
+                # 仅当存在显式 allowStaticRecursion 的静态词条且允许递归时，才允许其参与
+                if history is None:
+                    base_msgs = None
+                    base_source = recent_messages_text
+                else:
+                    sd = _effective_scan_depth(entry)
+                    base_msgs = [] if sd <= 0 else list(history[-sd:])
+                    base_source = "\n".join(str(m.get("content") or "") for m in base_msgs)
+
+                matched_direct = bool(base_source) and _entry_matches_buffer(entry, base_source)
+                matched_via_static_optin = False
+                trigger_title = ""
+                matched_kw = ""
+                msg_offset: Optional[int] = None
+
+                if matched_direct:
+                    if base_msgs is not None:
+                        msg_offset, matched_kw = _find_matched_message_offset(entry, base_msgs)
+                    else:
+                        matched_kw = _first_matched_keyword(entry, base_source)
+                elif allow_rec and book_sources:
+                    rec_buf = "\n".join(txt for _, txt in book_sources)
+                    combined = (base_source + "\n" + rec_buf) if base_source else rec_buf
+                    if _entry_matches_buffer(entry, combined):
+                        matched_via_static_optin = True
+                        for st_title, st_txt in book_sources:
+                            if _entry_matches_buffer(entry, st_txt):
+                                trigger_title = st_title
+                                matched_kw = _first_matched_keyword(entry, st_txt)
+                                break
+                        if not matched_kw:
+                            trigger_title = book_sources[0][0]
+                            matched_kw = _first_matched_keyword(entry, combined)
+
+                if matched_direct or matched_via_static_optin:
+                    activated_dynamic_indices.add(orig_idx)
+                    activation_meta[orig_idx] = {
+                        "_agentActivated": False,
+                        "_triggerMode": "recursion" if matched_via_static_optin else "direct",
+                        "_matchedKeyword": matched_kw,
+                        "_recursionDepth": 1 if matched_via_static_optin else 0,
+                        "_triggeredByTitle": trigger_title,
+                        "_matchedMessageOffset": msg_offset,
+                    }
+                    if entry.get("recursive", True) is not False and not bool(entry.get("preventRecursion")):
+                        next_rec_sources.setdefault(bkey, []).append(
+                            (str(entry.get("title") or "设定").strip()[:80], str(entry.get("content") or ""))
+                        )
+            else:
+                # 递归轮次（depth >= 1）：仅扫描同书已激活词条进入的递归缓冲区，绝不跨书串台，
+                # 也绝不在无递归源时重复扫历史造成误命中。
+                if not allow_rec or not book_sources:
+                    continue
+                rec_buf = "\n".join(txt for _, txt in book_sources)
+                if history is None:
+                    base_source = recent_messages_text
+                else:
+                    sd = _effective_scan_depth(entry)
+                    base_source = (
+                        ""
+                        if sd <= 0
+                        else "\n".join(str(m.get("content") or "") for m in history[-sd:])
+                    )
+                combined_rec = (base_source + "\n" + rec_buf) if base_source else rec_buf
+                if _entry_matches_buffer(entry, combined_rec):
+                    trigger_title = ""
+                    matched_kw = ""
+                    for src_title, src_txt in book_sources:
+                        if _entry_matches_buffer(entry, src_txt):
+                            trigger_title = src_title
+                            matched_kw = _first_matched_keyword(entry, src_txt)
+                            break
+                    if not trigger_title:
+                        # 副关键词跨越正文与递归缓冲区共同满足时，优先从递归缓冲区取源标题
+                        for src_title, src_txt in book_sources:
+                            kw_try = _first_matched_keyword(entry, src_txt, fallback_text="")
+                            if kw_try and _keyword_matches(
+                                kw_try,
+                                src_txt,
+                                case_sensitive=entry.get("caseSensitive") is True,
+                                match_whole_words=entry.get("matchWholeWords") is True,
+                            ):
+                                trigger_title = src_title
+                                matched_kw = kw_try
+                                break
+                        if not trigger_title:
+                            trigger_title = book_sources[-1][0]
+                        if not matched_kw:
+                            matched_kw = _first_matched_keyword(entry, combined_rec)
+                    activated_dynamic_indices.add(orig_idx)
+                    activation_meta[orig_idx] = {
+                        "_agentActivated": False,
+                        "_triggerMode": "recursion",
+                        "_matchedKeyword": matched_kw,
+                        "_recursionDepth": depth,
+                        "_triggeredByTitle": trigger_title,
+                        "_matchedMessageOffset": None,
+                    }
+                    if entry.get("recursive", True) is not False and not bool(entry.get("preventRecursion")):
+                        next_rec_sources.setdefault(bkey, []).append(
+                            (str(entry.get("title") or "设定").strip()[:80], str(entry.get("content") or ""))
+                        )
+
+        if not next_rec_sources:
+            if depth == 0 and any(book_rec_sources.values()):
+                continue
             break
-        scan_buffer += "\n" + "\n".join(next_contents)
+        for bk, items_list in next_rec_sources.items():
+            book_rec_sources.setdefault(bk, []).extend(items_list)
 
     dynamic_matched = [
         (
             orig_idx,
-            ({**entry, "_agentActivated": True} if orig_idx in agent_activated_indices else entry),
+            {**entry, **(activation_meta.get(orig_idx) or {})},
         )
         for orig_idx, entry in dynamic_candidates
         if orig_idx in activated_dynamic_indices
@@ -403,10 +539,10 @@ def summarize_lorebook_hits(
     dynamic_entries: List[Dict[str, Any]],
     recent_text: str,
 ) -> List[Dict[str, Any]]:
-    """生成可供前端展示的世界书实时命中透视摘要列表。"""
+    """生成可供前端展示的世界书实时命中透视摘要列表（带精确触发来源：本轮正文 / 前第N条历史 / 递归自某词条 / AI语义）。"""
     recursion_corpus = "\n".join(
         str(e.get("content") or "")
-        for e in (*static_entries, *dynamic_entries)
+        for e in dynamic_entries
         if not bool(e.get("preventRecursion"))
     )
     hits: List[Dict[str, Any]] = []
@@ -415,21 +551,56 @@ def summarize_lorebook_hits(
             content = str(e.get("content") or "").strip()
             title = str(e.get("title") or "未命名设定").strip()[:80]
             book_title = str(e.get("bookTitle") or "").strip()[:60]
-            kw = (
-                "常驻加载"
-                if zone == "static"
-                else (
-                    "AI语义唤醒"
-                    if e.get("_agentActivated")
-                    else _first_matched_keyword(e, recent_text, fallback_text=recursion_corpus)
+            if zone == "static":
+                trigger_mode = "static"
+                kw = "常驻加载"
+                rec_depth = 0
+                triggered_by = ""
+                msg_offset = None
+                source_label = "常驻设定"
+            elif e.get("_agentActivated") or e.get("_triggerMode") == "agent":
+                trigger_mode = "agent"
+                kw = "AI语义唤醒"
+                rec_depth = 0
+                triggered_by = ""
+                msg_offset = None
+                source_label = "AI 语义世界书"
+            else:
+                trigger_mode = str(e.get("_triggerMode") or "direct")
+                rec_depth = int(e.get("_recursionDepth") or 0)
+                triggered_by = str(e.get("_triggeredByTitle") or "").strip()[:80]
+                msg_offset = e.get("_matchedMessageOffset")
+                kw = str(e.get("_matchedKeyword") or "").strip() or _first_matched_keyword(
+                    e, recent_text, fallback_text=recursion_corpus
                 )
-            )
+                if trigger_mode == "recursion" or rec_depth > 0:
+                    trigger_mode = "recursion"
+                    source_label = (
+                        f"递归自《{triggered_by}》"
+                        if triggered_by
+                        else f"第 {max(1, rec_depth)} 层递归唤醒"
+                    )
+                elif isinstance(msg_offset, int):
+                    if msg_offset == 0:
+                        source_label = "最新发言正文"
+                    elif msg_offset == 1:
+                        source_label = "上一条正文"
+                    else:
+                        source_label = f"前第 {msg_offset + 1} 条历史正文"
+                else:
+                    source_label = "近期对话正文"
+
             hits.append(
                 {
                     "title": title,
                     "bookTitle": book_title,
                     "zone": zone,
                     "matchedKeyword": kw[:60],
+                    "triggerMode": trigger_mode,
+                    "recursionDepth": rec_depth,
+                    "triggeredBy": triggered_by,
+                    "matchedMessageOffset": msg_offset,
+                    "triggerSource": source_label,
                     "tokens": int(estimate_text_tokens(content)),
                     "excerpt": content[:180],
                 }
@@ -550,25 +721,32 @@ def simulate_lorebook_entries(
         if not ignores_budget:
             used_static += len(content)
             used_tokens += tokens
-        if not bool(entry.get("preventRecursion")):
+        if bool(entry.get("allowStaticRecursion")) and not bool(entry.get("preventRecursion")):
             scan_buffer += "\n" + content
         matched_entries.append(_entry_meta(entry, orig_idx, "static", "常驻加载", 0))
 
     activated_dynamic: Dict[int, Tuple[int, str]] = {}
     for depth in range(max_recursion_depth + 1):
         next_contents: List[str] = []
-        current_buffer = recent_messages_text + ("\n" + scan_buffer if scan_buffer else "")
+        if depth == 0:
+            current_buffer = recent_messages_text + ("\n" + scan_buffer if scan_buffer else "")
+        else:
+            if not scan_buffer:
+                break
+            current_buffer = recent_messages_text + "\n" + scan_buffer
         for orig_idx, entry in dynamic_candidates:
             if orig_idx in activated_dynamic:
                 continue
             if depth < _recursion_delay_depth(entry):
                 continue
             allow_rec = entry.get("recursive", True) is not False and not bool(entry.get("excludeRecursion"))
-            source = current_buffer if allow_rec else recent_messages_text
-            if _entry_matches_buffer(entry, source):
+            if depth > 0 and not allow_rec:
+                continue
+            source = current_buffer if (allow_rec and (depth > 0 or scan_buffer)) else recent_messages_text
+            if source and _entry_matches_buffer(entry, source):
                 kw = _first_matched_keyword(entry, source)
                 activated_dynamic[orig_idx] = (depth, kw)
-                if not bool(entry.get("preventRecursion")):
+                if entry.get("recursive", True) is not False and not bool(entry.get("preventRecursion")):
                     next_contents.append(str(entry.get("content") or ""))
         if not next_contents:
             break
@@ -1001,12 +1179,15 @@ def diagnose_lorebook_entries(
                 "无需手动修改预设；若想改变动态词条插入深度，可在预设编排器中开启 world_info_after。",
             )
 
-    # 实况触发检测（传入对话文本或真实会话历史时）
+    # 实况触发检测（传入对话文本或真实会话历史时，统一先剥离隐藏状态栏/变量/折叠块等非正文噪声）
     live_check: Optional[Dict[str, Any]] = None
     effective_scan_text = (recent_messages_text or "").strip()
     if history is not None:
+        from .macro_and_status import build_lore_scan_history
+
         sd = max(1, int(scan_depth or 8))
-        effective_scan_text = "\n".join(str(m.get("content") or "") for m in history[-sd:]).strip()
+        prose_hist = build_lore_scan_history(history)
+        effective_scan_text = "\n".join(str(m.get("content") or "") for m in prose_hist[-sd:]).strip()
     if effective_scan_text or history is not None:
         sim_entries = [
             {**e, "bookLoadMode": mode, "recursive": recursive}
