@@ -2062,6 +2062,7 @@ class ArcadiaWorkshopItem {
   Map<String, dynamic> toExternalSnapshot() => <String, dynamic>{
         'id': id,
         'name': name,
+        'authorName': authorName,
         'scope': scope,
         'productCategory': productCategory,
         'itemType': itemType,

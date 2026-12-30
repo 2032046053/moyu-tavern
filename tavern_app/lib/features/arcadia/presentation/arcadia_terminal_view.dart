@@ -113,8 +113,19 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
   final TextEditingController _workshopSearchCtrl = TextEditingController();
   bool _publishingItem = false;
 
-  // 任务领奖防连点集合
+  // 任务领奖 & 工坊收录防连点 / 会话级已收录兜底集合（按数据源+原服地址+账号隔离防串台）
   final Set<String> _claimingQuestIds = <String>{};
+  final Set<String> _collectingItemIds = <String>{};
+  final Set<String> _sessionOwnedWorkshopKeys = <String>{};
+
+  String _workshopOwnedCacheKey(String src, String itemId) {
+    if (src == 'external') {
+      final url = _profile.externalServerUrl.trim().toLowerCase();
+      final user = _profile.externalUsername.trim().toLowerCase();
+      return 'external|$url|$user|$itemId';
+    }
+    return 'local|$itemId';
+  }
 
   // 世界页持久化控制器（避免 build 重建泄漏）
   final TextEditingController _worldDayCtrl = TextEditingController();
@@ -461,6 +472,7 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
       _extServerUrlCtrl.text = updated.externalServerUrl;
       _networkSourcePref = 'external';
       _networkAuthHint = null;
+      _sessionOwnedWorkshopKeys.removeWhere((k) => k.startsWith('external|'));
     });
     _snack('已成功登录原插件服务器（${updated.externalUsername}），正在同步频道与兑换中心…');
     if (_networkSubTab == 'channel') {
@@ -492,6 +504,7 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
         }
         _networkSourcePref = 'local';
         _networkAuthHint = null;
+        _sessionOwnedWorkshopKeys.removeWhere((k) => k.startsWith('external|'));
       });
       _snack('已退出原插件服务器登录，已切换回墨屿本地服');
       if (_networkSubTab == 'channel') {
@@ -632,7 +645,19 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
         _lastNetworkSource = resSrc;
         _workshopItems = raw
             .whereType<Map>()
-            .map((e) => ArcadiaWorkshopItem.fromJson(Map<String, dynamic>.from(e)))
+            .map((e) {
+              final item =
+                  ArcadiaWorkshopItem.fromJson(Map<String, dynamic>.from(e));
+              final cacheKey = _workshopOwnedCacheKey(resSrc, item.id);
+              if (item.owned) {
+                _sessionOwnedWorkshopKeys.add(cacheKey);
+                return item;
+              }
+              if (_sessionOwnedWorkshopKeys.contains(cacheKey)) {
+                return item.copyWith(owned: true);
+              }
+              return item;
+            })
             .toList();
         if (pts != null) {
           _profile = resSrc == 'external'
@@ -2916,11 +2941,15 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
                                           vertical: 2,
                                         ),
                                       ),
-                                      onPressed: () => unawaited(_collectWorkshopItem(it)),
+                                      onPressed: _collectingItemIds.contains(it.id)
+                                          ? null
+                                          : () => unawaited(_collectWorkshopItem(it)),
                                       child: Text(
-                                        it.pointPrice > 0
-                                            ? '收录 (${it.pointPrice})'
-                                            : '免费收录',
+                                        _collectingItemIds.contains(it.id)
+                                            ? '收录中…'
+                                            : (it.pointPrice > 0
+                                                ? '收录 (${it.pointPrice})'
+                                                : '免费收录'),
                                         style: const TextStyle(fontSize: 11),
                                       ),
                                     )
@@ -3060,7 +3089,9 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
   }
 
   Future<void> _collectWorkshopItem(ArcadiaWorkshopItem it) async {
+    if (_collectingItemIds.contains(it.id)) return;
     final src = it.source == 'external' ? 'external' : _lastNetworkSource;
+    setState(() => _collectingItemIds.add(it.id));
     try {
       final res = await TavernApiClient.instance.postJson(
         '/api/arcadia/workshop/${Uri.encodeComponent(it.id)}/collect',
@@ -3069,6 +3100,7 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
           'free': it.pointPrice == 0,
           'expectedPrice': it.pointPrice,
           'ifUpdatedAt': it.updatedAt,
+          if (src == 'external') 'externalItem': it.toExternalSnapshot(),
         },
       );
       if (!mounted) return;
@@ -3077,6 +3109,7 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
       final updatedMap = res['item'] is Map
           ? Map<String, dynamic>.from(res['item'] as Map)
           : null;
+      _sessionOwnedWorkshopKeys.add(_workshopOwnedCacheKey(src, it.id));
       setState(() {
         if (pts != null) {
           _profile = src == 'external'
@@ -3084,7 +3117,8 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
               : _profile.copyWith(points: pts);
         }
         if (updatedMap != null) {
-          final updated = ArcadiaWorkshopItem.fromJson(updatedMap);
+          final updated =
+              ArcadiaWorkshopItem.fromJson(updatedMap).copyWith(owned: true);
           _workshopItems = _workshopItems
               .map((x) => x.id == it.id ? updated : x)
               .toList();
@@ -3097,6 +3131,10 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
       _snack(alreadyOwned ? '你已拥有《${it.name}》兑换权' : '已永久收录《${it.name}》兑换权快照');
     } catch (e) {
       _snack('收录失败：$e', isError: true);
+    } finally {
+      if (mounted) {
+        setState(() => _collectingItemIds.remove(it.id));
+      }
     }
   }
 
@@ -3109,9 +3147,14 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
       );
       if (!mounted) return;
       if (res['item'] is Map) {
-        final updated = ArcadiaWorkshopItem.fromJson(
+        var updated = ArcadiaWorkshopItem.fromJson(
           Map<String, dynamic>.from(res['item'] as Map),
         );
+        final cacheKey = _workshopOwnedCacheKey(src, it.id);
+        if (!updated.owned &&
+            (it.owned || _sessionOwnedWorkshopKeys.contains(cacheKey))) {
+          updated = updated.copyWith(owned: true);
+        }
         setState(() {
           _workshopItems = _workshopItems
               .map((x) => x.id == it.id ? updated : x)
@@ -4034,6 +4077,7 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
               ),
               subtitle: Text(
                 [
+                  if ((m['source'] ?? '').toString() == 'external') '原插件服',
                   (m['quality'] ?? '普通').toString(),
                   if ((m['category'] ?? '').toString().trim().isNotEmpty)
                     (m['category'] ?? '').toString().trim(),

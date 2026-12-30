@@ -1910,14 +1910,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       onEdit: (newText) =>
                           controller.editMessage(msg.id, newText),
                       onDelete: () => controller.deleteMessage(msg.id),
-                      onPlayVoice: msg.role == MessageRole.assistant
+                      onPlayVoice: msg.role == MessageRole.assistant &&
+                              !msg.isErrorPlaceholder
                           ? () => voiceCtrl.toggleSpeakMessage(
                                 messageId: msg.id,
                                 rawText: msg.content,
                                 character: resolveVoiceCharacterFor(msg),
                               )
                           : null,
-                      onPeekInnerThought: msg.role == MessageRole.assistant
+                      onPeekInnerThought: msg.role == MessageRole.assistant &&
+                              !msg.isErrorPlaceholder
                           ? () => showInnerThoughtSheet(
                                 context,
                                 characterId: activeChar.id,
@@ -1931,26 +1933,31 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                 source: 'tavern',
                               )
                           : null,
-                      onCreatePolaroid: msg.content.trim().isNotEmpty
+                      onCreatePolaroid: msg.content.trim().isNotEmpty &&
+                              !msg.isErrorPlaceholder
                           ? () => unawaited(openPolaroidForMessage(msg))
                           : null,
-                      onCreateQuotePoster: msg.content.trim().isNotEmpty
+                      onCreateQuotePoster: msg.content.trim().isNotEmpty &&
+                              !msg.isErrorPlaceholder
                           ? () => openQuotePosterForMessage(msg)
                           : null,
                       onGenerateIllustration:
                           msg.role == MessageRole.assistant &&
+                                  !msg.isErrorPlaceholder &&
                                   msg.content.trim().isNotEmpty
                               ? () => unawaited(
                                     triggerIllustrationForMessage(msg),
                                   )
                               : null,
                       onContinueMessage: msg.role == MessageRole.assistant &&
+                              !msg.isErrorPlaceholder &&
                               !msg.isStreaming &&
                               !msg.isVoice &&
                               msg.content.trim().isNotEmpty
                           ? () => unawaited(continueMessageWithUndo(msg))
                           : null,
-                      onSelectPresetChoice: msg.role == MessageRole.assistant
+                      onSelectPresetChoice: msg.role == MessageRole.assistant &&
+                              !msg.isErrorPlaceholder
                           ? (choiceText) {
                               if (!session.isGenerating) {
                                 unawaited(
@@ -1965,7 +1972,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                               }
                             }
                           : null,
-                      onFillPresetChoice: msg.role == MessageRole.assistant
+                      onFillPresetChoice: msg.role == MessageRole.assistant &&
+                              !msg.isErrorPlaceholder
                           ? (choiceText) {
                               _externalInputSeed.value = null;
                               _externalInputSeed.value = choiceText;
@@ -1978,6 +1986,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       illustrationError: imgGenState.errorForMessage(msg.id),
                       onRetryIllustrationDirect:
                           msg.role == MessageRole.assistant &&
+                                  !msg.isErrorPlaceholder &&
                                   msg.content.trim().isNotEmpty
                               ? () => unawaited(
                                     triggerIllustrationForMessage(
@@ -1988,6 +1997,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                               : null,
                       onEditPromptRetryIllustration:
                           msg.role == MessageRole.assistant &&
+                                  !msg.isErrorPlaceholder &&
                                   msg.content.trim().isNotEmpty
                               ? () => unawaited(
                                     triggerIllustrationForMessage(

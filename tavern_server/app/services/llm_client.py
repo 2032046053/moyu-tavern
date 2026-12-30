@@ -1,7 +1,9 @@
 import asyncio
 import json
 import random
+import re
 from typing import Any, AsyncGenerator, Dict, List, Optional
+from urllib.parse import urlparse
 import httpx
 from . import chatgpt_plan, gemini_plan
 from .native_llm import merge_token_usage, native_request, native_chunk, token_count
@@ -9,6 +11,145 @@ from ..core.config import get_settings
 from ..engine.model_context import estimate_messages_tokens, estimate_text_tokens
 from ..engine.preset_engine import is_suspicious_system_prefill
 from ..models.entities import OfficialModel, User
+
+
+def _extract_http_error_detail(resp: Optional[httpx.Response]) -> str:
+    """安全提取上游 HTTP 异常响应体中的人类可读错误原因（绝不触发未读流异常）。"""
+    if resp is None:
+        return ""
+    detail = ""
+    try:
+        body = resp.json()
+        if isinstance(body, dict):
+            err = body.get("error")
+            if isinstance(err, dict):
+                detail = str(err.get("message") or err.get("detail") or err.get("code") or "").strip()
+            elif isinstance(err, str):
+                detail = err.strip()
+            if not detail:
+                detail = str(body.get("detail") or body.get("message") or body.get("msg") or "").strip()
+    except Exception:
+        try:
+            detail = (resp.text or "").strip()
+        except Exception:
+            detail = ""
+    detail = re.sub(r"\s+", " ", detail).strip()
+    return detail[:280]
+
+
+def _scrub_sensitive_error_fragments(raw: Any, *, max_len: int = 220) -> str:
+    """彻底剥离异常文本中的上游中转站 URL、API 密钥、Bearer 令牌与英文 MDN 链接。"""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    text = re.sub(r"For more information check:\s*https?://\S+", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s*for url\s+['\"]?https?://[^\s'\"]+['\"]?", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"Bearer\s+[A-Za-z0-9._\-+=/:]+", "Bearer ***", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bsk-[A-Za-z0-9_\-]{8,}\b", "sk-***", text)
+    text = re.sub(r"\bAIza[A-Za-z0-9_\-]{12,}\b", "AIza***", text)
+    text = re.sub(r"([?&](?:api_?key|key|token|access_token)=)[^&\s'\"]+", r"\1***", text, flags=re.IGNORECASE)
+    text = re.sub(r"https?://[^\s'\"<>]+", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s+", " ", text).strip(" ;:,.-")
+    return text[:max_len]
+
+
+def extract_llm_http_status_code(exc: Exception) -> int:
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
+        try:
+            return int(exc.response.status_code or 0)
+        except Exception:
+            return 0
+    m = re.search(r"\b(400|401|402|403|404|408|413|422|429|500|502|503|504|520|522|524|529)\b", str(exc or ""))
+    return int(m.group(1)) if m else 0
+
+
+def format_llm_admin_error(exc: Exception) -> str:
+    """仅供管理员后台 SystemErrorLog 使用的脱敏诊断文本（保留状态码、主机名与上游 JSON 错误摘要，隐藏密钥）。"""
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
+        code = exc.response.status_code
+        host = ""
+        try:
+            req_url = str(exc.request.url) if exc.request is not None else str(exc.response.url)
+            host = (urlparse(req_url).hostname or "").strip()
+        except Exception:
+            host = ""
+        detail = _scrub_sensitive_error_fragments(_extract_http_error_detail(exc.response), max_len=240)
+        prefix = f"HTTP {code}" + (f" [{host}]" if host else "")
+        return f"{prefix}: {detail}" if detail else prefix
+    safe = _scrub_sensitive_error_fragments(exc, max_len=260)
+    return safe or exc.__class__.__name__
+
+
+def format_llm_user_error(
+    exc: Exception,
+    *,
+    is_official: bool = False,
+    model_label: str = "",
+) -> str:
+    """面向终端玩家的安全、易懂、脱敏中文错误提示：严禁暴露官方/自定义上游中转站域名、URL、密钥或 MDN 英文链接。"""
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException)):
+        return "模型响应超时，本次未扣费，请稍后点击重新生成或切换其他模型。"
+    if isinstance(exc, (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError)):
+        return "模型通道连接临时中断，本次未扣费，请稍后点击重新生成。"
+
+    code = extract_llm_http_status_code(exc)
+    raw_detail = (
+        _extract_http_error_detail(exc.response)
+        if isinstance(exc, httpx.HTTPStatusError)
+        else str(exc or "")
+    )
+    low_detail = raw_detail.lower()
+    model_hint = f"「{model_label.strip()}」" if (model_label or "").strip() else ""
+
+    if code == 402 or any(
+        k in low_detail
+        for k in ("payment required", "insufficient_quota", "insufficient balance", "credit balance", "额度不足", "余额不足")
+    ):
+        if is_official:
+            return (
+                f"官方模型{model_hint}上游通道额度暂时告急（HTTP 402），本次请求未扣费。"
+                "请先临时切换其他官方模型，或联系管理员补充该通道额度。"
+            )
+        return (
+            "你配置的自定义模型接口返回 402（上游余额不足或需充值），"
+            "请检查对应 API 服务商账户余额，或切换其他模型接口。"
+        )
+
+    if code in (401, 403):
+        if is_official:
+            return (
+                f"官方模型{model_hint}上游鉴权暂时异常（HTTP {code}），本次请求未扣费。"
+                "请先切换其他官方模型，或通知管理员检查渠道配置。"
+            )
+        return (
+            f"自定义模型接口鉴权失败或无权限调用该模型（HTTP {code}），"
+            "请检查「模型与语音」中的 API Key 与模型名设置。"
+        )
+
+    if code in (429, 529) or any(k in low_detail for k in ("rate limit", "too many requests", "overloaded", "at capacity")):
+        if is_official:
+            return (
+                f"官方模型{model_hint}当前高峰期触发限流（HTTP {code or 429}），本次未扣费。"
+                "请稍等几秒后点击重新生成，或临时切换其他官方模型。"
+            )
+        return f"自定义模型接口触发频率限制或并发上限（HTTP {code or 429}），请稍后重试。"
+
+    if code in (400, 413, 422):
+        if any(k in low_detail for k in ("context", "token", "too long", "maximum", "length", "上下文")):
+            return f"当前对话上下文超出模型单次长度上限（HTTP {code}），请适当缩小上下文窗口或开启记忆压缩后重试。"
+        safe_detail = _scrub_sensitive_error_fragments(raw_detail, max_len=140)
+        return f"模型请求参数不被当前通道支持（HTTP {code}）" + (f"：{safe_detail}" if safe_detail else "，请检查模型参数或切换模型。")
+
+    if code == 404:
+        if is_official:
+            return f"官方模型{model_hint}当前通道模型标识不可用（HTTP 404），本次未扣费，请切换其他官方模型或联系管理员。"
+        return "自定义接口返回 404（模型名不存在或接口地址缺少 /v1），请检查「模型与语音」配置。"
+
+    if code >= 500:
+        return f"模型上游服务临时波动（HTTP {code}），本次未扣费，请稍后点击重新生成或切换其他模型。"
+
+    safe = _scrub_sensitive_error_fragments(exc, max_len=180)
+    return safe or "上游模型服务暂时不可用，请稍后点击重新生成。"
 
 # 模块级上游大模型长连接池（按事件循环隔离，避免高并发反复 TCP/TLS 握手）
 _shared_http_client: Optional[httpx.AsyncClient] = None
@@ -377,6 +518,11 @@ async def stream_llm_completion(
                 return
 
             async with client.stream("POST", endpoint, headers=headers, json=payload) as resp:
+                if resp.status_code >= 400:
+                    try:
+                        await resp.aread()
+                    except Exception:
+                        pass
                 resp.raise_for_status()
                 in_reasoning = False
                 async for line in resp.aiter_lines():

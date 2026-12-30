@@ -650,17 +650,25 @@ _EMPTY_ABORTED_PLACEHOLDERS = {"", "（已中断生成）"}
 
 
 def _is_empty_interrupted_assistant_row(row: ChatMessageEntity) -> bool:
-    """判断是否为尚未生成有效正文的空壳中断/未完成 AI 占位消息。"""
+    """判断是否为尚未生成有效正文的空壳中断/未完成/纯报错 AI 占位消息（绝不塞入后续历史上下文污染剧情）。"""
     if getattr(row, "role", None) != "assistant":
         return False
     status = str(getattr(row, "status", "") or "").strip().lower()
-    if status not in ("aborted", "generating"):
+    if status not in ("aborted", "generating", "error"):
         return False
     item = _serialize_message(row)
     branches = item.get("branches") or [""]
     active_idx = int(item.get("activeBranchIndex") or 0)
     active_text = str(branches[active_idx] if 0 <= active_idx < len(branches) else "").strip()
-    return active_text in _EMPTY_ABORTED_PLACEHOLDERS
+    if active_text in _EMPTY_ABORTED_PLACEHOLDERS:
+        return True
+    if status == "error" and (
+        active_text.startswith("*生成异常")
+        or active_text.startswith("生成异常：")
+        or active_text == "*生成异常*"
+    ):
+        return True
+    return False
 
 
 def _settle_stale_generating_placeholders(db: Session, chat_id: str) -> None:

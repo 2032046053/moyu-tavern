@@ -343,6 +343,18 @@ class ChatMessage {
       ? ''
       : branches[activeBranchIndex.clamp(0, branches.length - 1)];
 
+  /// 判断当前分支是否为后端/本地写入的纯报错占位消息（避免对异常提示渲染演绎台词/配图/心声等正文操作）
+  bool get isErrorPlaceholder {
+    if (role != MessageRole.assistant) return false;
+    final trimmed = content.trim();
+    if (trimmed.isEmpty) return false;
+    return trimmed == '*生成异常*' ||
+        trimmed.startsWith('*生成异常：') ||
+        trimmed.startsWith('*生成异常:') ||
+        trimmed.startsWith('生成异常：') ||
+        trimmed.startsWith('生成异常:');
+  }
+
   int get branchCount => branches.length;
 
   ChatMessage copyWith({

@@ -673,3 +673,282 @@ async def test_arcadia_fix4_task_hall_integration_and_character_attribute_mutati
         mq_after2 = next(c for c in cl2.json()["state"]["characters"] if c["id"] == mq["id"])
         assert mq_after2["affinity"] == old_aff + 15
         assert mq_after2["currency"] == old_money + 250
+
+
+@pytest.mark.asyncio
+async def test_arcadia_external_collect_persists_across_reload_and_archive(monkeypatch):
+    """回归：原插件服兑换中心收录后，切换其他标签重新拉取列表（哪怕原服不返回 owned 字段或为旧版 <Item_Name> 免费条目）
+    仍永久保持已收录状态、档案页可见、换原服账号严格隔离，且付费条目绝不绕过扣款。"""
+    _, headers, char_id = _seed_vtb_auction_scenario("ext_collect_persist")
+
+    async def _fake_proxy(*, base_url: str, path: str, method: str = "GET", token: str = "", body=None):
+        if path == "/api/auth/login" and method == "POST":
+            uname = (body or {}).get("username", "sssss")
+            return {
+                "ok": True,
+                "status": 200,
+                "data": {
+                    "token": f"tok_{uname}",
+                    "user": {"id": f"u_{uname}", "username": uname, "points": 0},
+                },
+            }
+        if path == "/api/health":
+            return {"ok": True, "status": 200, "data": {"ok": True}}
+        if path == "/api/auth/me":
+            uname = "other_user" if token == "tok_other_user" else "sssss"
+            return {"ok": True, "status": 200, "data": {"user": {"id": f"u_{uname}", "username": uname, "points": 0}}}
+        if path.startswith("/api/worldbook/workshop?") and method == "GET":
+            # 刻意模拟真实原服：返回的条目完全不带 owned / collected 字段，且含 <Item_Name> 旧格式
+            return {
+                "ok": True,
+                "status": 200,
+                "data": {
+                    "items": [
+                        {
+                            "id": "ext_legacy_free_1",
+                            "name": "商品: 偏转立场",
+                            "authorName": "zc610873289",
+                            "category": "商品",
+                            "content": "<Item_Name>\n阿卡狄亚·流光偏转宝石项链",
+                            "likeCount": 2,
+                            "dislikeCount": 0,
+                            "updatedAt": "2026-12-29T01:00:00Z",
+                        },
+                        {
+                            "id": "ext_v2_free_2",
+                            "name": "商品: 万变衣橱",
+                            "authorName": "zc610873289",
+                            "category": "商品",
+                            "content": json.dumps(
+                                {"meta": {"point_price": 0, "redeem_price": 0}, "item": {"item_name": "万变衣橱"}},
+                                ensure_ascii=False,
+                            ),
+                            "likeCount": 1,
+                            "dislikeCount": 0,
+                            "updatedAt": "2026-12-29T01:00:00Z",
+                        },
+                        {
+                            "id": "ext_from_upstream_license_3",
+                            "name": "商品: 肌肉cos服(试用版)",
+                            "authorName": "ymel",
+                            "category": "商品",
+                            "content": "<Item_Name>\n肌肉cos服",
+                            "likeCount": 1,
+                            "dislikeCount": 0,
+                            "updatedAt": "2026-12-29T01:00:00Z",
+                        },
+                        {
+                            "id": "ext_paid_4",
+                            "name": "收费传说装备",
+                            "authorName": "creator_x",
+                            "pointPrice": 500,
+                            "redeemPrice": 20,
+                            "updatedAt": "2026-12-29T01:00:00Z",
+                        },
+                    ]
+                },
+            }
+        if path.startswith("/api/default-items"):
+            return {"ok": True, "status": 200, "data": {"items": []}}
+        if path.startswith("/api/archive?kind=license") and method == "GET":
+            if token == "tok_sssss":
+                return {
+                    "ok": True,
+                    "status": 200,
+                    "data": {
+                        "items": [
+                            {"id": "ext_from_upstream_license_3", "name": "商品: 肌肉cos服(试用版)", "authorName": "ymel"}
+                        ]
+                    },
+                }
+            return {"ok": True, "status": 200, "data": {"items": []}}
+        if path == "/api/worldbook/workshop/ext_legacy_free_1/collect" and method == "POST":
+            return {"ok": False, "status": 400, "data": {"error": "只能收录含有效积分价格的单个 v2 商品"}}
+        if path == "/api/worldbook/workshop/ext_legacy_free_1/download" and method == "POST":
+            return {"ok": True, "status": 200, "data": {"item": {"id": "ext_legacy_free_1", "name": "商品: 偏转立场"}}}
+        if path == "/api/worldbook/workshop/ext_v2_free_2/collect" and method == "POST":
+            return {"ok": True, "status": 200, "data": {"points": 0, "alreadyOwned": False}}
+        if path == "/api/worldbook/workshop/ext_paid_4/collect" and method == "POST":
+            return {"ok": False, "status": 402, "data": {"error": "积分不足"}}
+        if path == "/api/worldbook/workshop/ext_paid_4/download" and method == "POST":
+            raise AssertionError("付费条目绝不允许回退 /download 绕过扣款")
+        return {"ok": True, "status": 200, "data": {}}
+
+    monkeypatch.setattr(arcadia_service, "proxy_external_arcadia_request", _fake_proxy)
+    monkeypatch.setattr("app.api.arcadia_routes.proxy_external_arcadia_request", _fake_proxy)
+    monkeypatch.setattr(arcadia_service, "validate_public_arcadia_server_url", lambda u: u.strip().rstrip("/"))
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. 登录原插件服账号 sssss
+        lg = await client.post(
+            "/api/arcadia/external/login",
+            headers=headers,
+            json={"serverUrl": "http://154.36.164.139", "username": "sssss", "password": "Password123!"},
+        )
+        assert lg.status_code == 200, lg.text
+
+        # 2. 首次拉兑换中心：ext_from_upstream_license_3 来自上游 license 应直接为 owned=True，其余为 False
+        w0 = await client.get("/api/arcadia/workshop?source=external", headers=headers)
+        assert w0.status_code == 200, w0.text
+        map0 = {it["id"]: it for it in w0.json()["items"]}
+        assert map0["ext_legacy_free_1"]["owned"] is False
+        assert map0["ext_v2_free_2"]["owned"] is False
+        assert map0["ext_from_upstream_license_3"]["owned"] is True
+
+        # 3. 分别收录旧格式免费条目与 v2 免费条目
+        c1 = await client.post(
+            "/api/arcadia/workshop/ext_legacy_free_1/collect",
+            headers=headers,
+            json={
+                "source": "external",
+                "free": True,
+                "expectedPrice": 0,
+                "ifUpdatedAt": "2026-12-29T01:00:00Z",
+                "externalItem": map0["ext_legacy_free_1"],
+            },
+        )
+        assert c1.status_code == 200, c1.text
+
+        c2 = await client.post(
+            "/api/arcadia/workshop/ext_v2_free_2/collect",
+            headers=headers,
+            json={
+                "source": "external",
+                "free": True,
+                "expectedPrice": 0,
+                "ifUpdatedAt": "2026-12-29T01:00:00Z",
+                "externalItem": map0["ext_v2_free_2"],
+            },
+        )
+        assert c2.status_code == 200, c2.text
+
+        # 4. 模拟切换其他标签再回到兑换中心重新拉取列表：必须全部稳定保持 owned=True
+        w1 = await client.get("/api/arcadia/workshop?source=external", headers=headers)
+        assert w1.status_code == 200, w1.text
+        map1 = {it["id"]: it for it in w1.json()["items"]}
+        assert map1["ext_legacy_free_1"]["owned"] is True
+        assert map1["ext_v2_free_2"]["owned"] is True
+        assert map1["ext_from_upstream_license_3"]["owned"] is True
+        assert map1["ext_paid_4"]["owned"] is False
+
+        # 5. 档案页同样可见原插件服已收录的 3 条兑换权（且去重）
+        arc = await client.get(f"/api/arcadia/archive?characterId={char_id}", headers=headers)
+        assert arc.status_code == 200, arc.text
+        lic_ids = [x["entryId"] for x in arc.json()["licenses"]]
+        assert "ext_legacy_free_1" in lic_ids
+        assert "ext_v2_free_2" in lic_ids
+        assert "ext_from_upstream_license_3" in lic_ids
+
+        # 6. 付费条目积分不足返 402，绝不回退 /download 且仍为未收录
+        c_paid = await client.post(
+            "/api/arcadia/workshop/ext_paid_4/collect",
+            headers=headers,
+            json={"source": "external", "free": False, "expectedPrice": 500, "ifUpdatedAt": "2026-12-29T01:00:00Z"},
+        )
+        assert c_paid.status_code == 402
+
+        # 7. 切换到另一原服账号 other_user：sssss 的已收录记录绝不串号到 other_user
+        lg2 = await client.post(
+            "/api/arcadia/external/login",
+            headers=headers,
+            json={"serverUrl": "http://154.36.164.139", "username": "other_user", "password": "Password123!"},
+        )
+        assert lg2.status_code == 200, lg2.text
+        w2 = await client.get("/api/arcadia/workshop?source=external", headers=headers)
+        map2 = {it["id"]: it for it in w2.json()["items"]}
+        assert map2["ext_legacy_free_1"]["owned"] is False
+        assert map2["ext_v2_free_2"]["owned"] is False
+        assert map2["ext_from_upstream_license_3"]["owned"] is False
+
+
+@pytest.mark.asyncio
+async def test_arcadia_external_workshop_category_and_quality_filtering(monkeypatch):
+    """回归：原插件服为 v1 或忽略 productCategory/quality 参数时，切「纹身」「改造」「饰品」「传说」等标签必须严格筛选，
+    同时正确解析 v1 `<Item_Name>` 文本格式与自动补拉 v1 `category=` 分类及后续分页。"""
+    _, headers, _ = _seed_vtb_auction_scenario("ext_filter")
+
+    v1_catalog = [
+        {
+            "id": "v1_1",
+            "name": "改造: 完美身材药剂",
+            "authorName": "chenye123456",
+            "category": "改造",
+            "content": "<Item_Name>\n物品名称：全相潜能塑态血清\n<Item_Data>\n重塑体态的基因药剂\n<Price>\n120",
+        },
+        {
+            "id": "v1_2",
+            "name": "商品: 幻形衣",
+            "authorName": "zc610873289",
+            "category": "商品",
+            "content": "<Item_Name>\n阿卡狄亚·千幻流光手镯\n<Item_Data>\n品质：传说\n可自由变换服装外观",
+        },
+        {
+            "id": "v1_3",
+            "name": "商品: 偏转立场",
+            "authorName": "zc610873289",
+            "category": "商品",
+            "content": "<Item_Name>\n阿卡狄亚·流光偏转宝石项链\n<Item_Data>\n偏转物理冲击的饰品",
+        },
+        {
+            "id": "v1_4",
+            "name": "纹身: 星芒契约印",
+            "authorName": "inkmaster",
+            "category": "商品",
+            "content": "<Item_Name>\n星芒契约纹身\n<Item_Data>\n品质：史诗\n浮现于锁骨的契约纹身",
+        },
+    ]
+
+    async def _fake_proxy(*, base_url: str, path: str, method: str = "GET", token: str = "", body=None):
+        if path == "/api/auth/login" and method == "POST":
+            return {"ok": True, "status": 200, "data": {"token": "tok_v1", "user": {"username": "sssss", "points": 0}}}
+        if path in ("/api/health", "/api/auth/me"):
+            return {"ok": True, "status": 200, "data": {"ok": True, "user": {"username": "sssss", "points": 0}}}
+        if path.startswith("/api/worldbook/workshop?"):
+            # 刻意模拟 v1 服务端：完全忽略 productCategory 和 quality，仅认 category；不返回 qualityFilter 标志
+            if "category=%E6%94%B9%E9%80%A0" in path:
+                return {"ok": True, "status": 200, "data": {"total": 1, "items": [v1_catalog[0]]}}
+            return {"ok": True, "status": 200, "data": {"total": len(v1_catalog), "items": v1_catalog}}
+        return {"ok": True, "status": 200, "data": {"items": []}}
+
+    monkeypatch.setattr(arcadia_service, "proxy_external_arcadia_request", _fake_proxy)
+    monkeypatch.setattr("app.api.arcadia_routes.proxy_external_arcadia_request", _fake_proxy)
+    monkeypatch.setattr(arcadia_service, "validate_public_arcadia_server_url", lambda u: u.strip().rstrip("/"))
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        lg = await client.post(
+            "/api/arcadia/external/login",
+            headers=headers,
+            json={"serverUrl": "http://154.36.164.139", "username": "sssss", "password": "Password123!"},
+        )
+        assert lg.status_code == 200
+
+        # 1. 切换「纹身」标签：绝不能混入 改造/饰品/装备，只返回真正的纹身条目
+        r_tat = await client.get("/api/arcadia/workshop?source=external&productCategory=纹身", headers=headers)
+        assert r_tat.status_code == 200
+        tat_items = r_tat.json()["items"]
+        assert [x["id"] for x in tat_items] == ["v1_4"]
+        assert tat_items[0]["productCategory"] == "纹身"
+        assert tat_items[0]["quality"] == "史诗"
+        assert "<Item_Name>" not in tat_items[0]["summary"]
+
+        # 2. 切换「武器」标签（原服中没有武器）：应返回干净的空列表，绝不退化为全库展示
+        r_wpn = await client.get("/api/arcadia/workshop?source=external&productCategory=武器", headers=headers)
+        assert r_wpn.status_code == 200
+        assert r_wpn.json()["items"] == []
+
+        # 3. 切换「改造」标签：命中 改造: 完美身材药剂 且自动提取 <Price>=120 与干净简介
+        r_mod = await client.get("/api/arcadia/workshop?source=external&productCategory=改造", headers=headers)
+        assert r_mod.status_code == 200
+        mod_items = r_mod.json()["items"]
+        assert [x["id"] for x in mod_items] == ["v1_1"]
+        assert mod_items[0]["redeemPrice"] == 120
+        assert "重塑体态的基因药剂" in mod_items[0]["summary"]
+
+        # 4. 切换「品质=传说」标签：只返回传说品质条目
+        r_leg = await client.get("/api/arcadia/workshop?source=external&quality=传说", headers=headers)
+        assert r_leg.status_code == 200
+        assert [x["id"] for x in r_leg.json()["items"]] == ["v1_2"]
+
+

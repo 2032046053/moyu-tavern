@@ -56,7 +56,7 @@ from ..services.arcadia_hydration import (
     normalize_quest_record,
     normalize_world_record,
 )
-from ..services.llm_client import stream_llm_completion
+from ..services.llm_client import format_llm_user_error, stream_llm_completion
 from ..services.plugin_sandbox_extras import (
     _get_wb_import_lock,
     load_session_native_memory_bundle,
@@ -1513,7 +1513,12 @@ async def run_arcadia_ai_edit(
                     if delta:
                         chunks.append(delta)
         except Exception as exc:
-            raise ValueError(f"AI 编辑模型调用失败：{sanitize_upstream_error_text(exc, max_len=200)}") from exc
+            friendly = format_llm_user_error(
+                exc,
+                is_official=(off_snap is not None),
+                model_label=(off_snap.display_name if off_snap is not None else ""),
+            )
+            raise ValueError(f"AI 编辑模型调用失败：{friendly}") from exc
 
         raw_out = "".join(chunks)
         if not raw_out.strip() or usage_out.get("is_demo"):
@@ -1941,6 +1946,155 @@ def normalize_upstream_chat_messages(raw_payload: Dict[str, Any], *, current_use
     }
 
 
+_V1_XML_TAG_RE = re.compile(
+    r"<(Item_Name|Item_Data|Origin|Price|Trigger_Keywords|Mechanism_Usage|Core_Effects|Roleplay_Scenarios|Safety_Override|AI_Directive|Quality|Category)\s*>",
+    re.IGNORECASE,
+)
+
+_STANDARD_WORKSHOP_CATEGORIES = frozenset(BASELINE_VOCABULARY["types"].keys())
+
+# v2 11 大分类 -> v1 原服合法 category 白名单（['商品','综合商品','生物','药品','改造','特殊改造','装备','武器']）
+V2_TO_V1_LEGACY_CATEGORY: Dict[str, str] = {
+    "装备": "装备",
+    "武器": "武器",
+    "改造": "改造",
+    "生物": "生物",
+    "消耗品": "药品",
+}
+
+
+def _parse_v1_xml_entry(raw_content: Any) -> Dict[str, str]:
+    """解析原插件服 v1 常见的 `<Item_Name>\\n...` 文本结构（同时兼容闭合标签与仅开标签分段格式）。"""
+    if not isinstance(raw_content, str):
+        return {}
+    s = raw_content.strip()
+    if "<" not in s:
+        return {}
+    matches = list(_V1_XML_TAG_RE.finditer(s))
+    if not matches:
+        return {}
+    out: Dict[str, str] = {}
+    for idx, m in enumerate(matches):
+        tag_key = m.group(1).lower()
+        val_start = m.end()
+        val_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(s)
+        seg = s[val_start:val_end]
+        # 剥离可能存在的对应闭合标签 </Item_Name>
+        seg = re.sub(rf"</\s*{re.escape(m.group(1))}\s*>[\s\S]*$", "", seg, flags=re.IGNORECASE).strip()
+        if seg and tag_key not in out:
+            out[tag_key] = seg
+    return out
+
+
+def _infer_standard_product_category(raw_cat: str, name: str, text_blob: str = "") -> str:
+    """将上游商品分类（含 v1 的 商品/综合商品/药品/特殊改造 等）归一化到 11 大标准分类，便于准确筛选。"""
+    c = (raw_cat or "").strip()
+    if c in _STANDARD_WORKSHOP_CATEGORIES:
+        return c
+    if c == "药品":
+        return "消耗品"
+    if c == "特殊改造":
+        return "改造"
+
+    # 优先检查标题显式前缀，如「改造: 完美身材药剂」「纹身：星环刻印」「装备: ...」
+    clean_name = (name or "").strip()
+    prefix_m = re.match(r"^\s*([^\s:：/]{1,6})\s*[:：]", clean_name)
+    if prefix_m:
+        pref = prefix_m.group(1).strip()
+        if pref in _STANDARD_WORKSHOP_CATEGORIES:
+            return pref
+        if pref in ("药品", "药剂", "药水"):
+            return "消耗品"
+        if pref == "特殊改造":
+            return "改造"
+
+    # 针对「商品 / 综合商品 / 空值」优先依据名称匹配分类，未命中再结合简要文本推断，兜底归入「道具」
+    name_low = clean_name.lower()
+    blob_low = (text_blob or "")[:160].lower()
+    keyword_rules = (
+        ("纹身", ("纹身", "刺青", "淫纹", "刻印", "契约印", "灵纹", "魔纹", "tattoo")),
+        ("改造", ("改造", "义体", "植入", "血清", "基因编辑", "身体改造", "潜能塑态", "cyberware")),
+        ("饰品", ("项链", "手镯", "手链", "戒指", "指环", "耳环", "耳钉", "项圈", "胸针", "发卡", "发饰", "挂坠", "吊坠", "饰品")),
+        ("装备", ("cos服", "礼服", "服装", "衣橱", "战甲", "盔甲", "护甲", "制服", "外套", "披风", "斗篷", "靴子", "手套", "幻形衣", "装备", "服装套装")),
+        ("武器", ("长剑", "短剑", "匕首", "太刀", "步枪", "手枪", "狙击", "法杖", "魔杖", "长矛", "弓箭", "镰刀", "武器", "光刃")),
+        ("消耗品", ("药剂", "药水", "丹药", "胶囊", "药丸", "食物", "饮料", "试剂", "药膏", "卷轴", "消耗品", "一次性")),
+        ("生物", ("宠物", "魔宠", "使魔", "召唤兽", "史莱姆", "幼龙", "生物", "活体", "坐骑")),
+        ("材料", ("矿石", "结晶", "晶核", "原材料", "素材", "合金", "布料", "草药")),
+        ("纪念品", ("纪念", "徽章", "笔记", "日记", "手札", "相片", "明信片", "信物", "印信")),
+    )
+    for target_cat, kws in keyword_rules:
+        if any(k in name_low for k in kws):
+            return target_cat
+    for target_cat, kws in keyword_rules:
+        if any(k in blob_low for k in kws):
+            return target_cat
+    return "道具"
+
+
+def filter_workshop_items(
+    items: List[Dict[str, Any]],
+    *,
+    product_category: str = "",
+    item_type: str = "",
+    quality: str = "",
+    tag: str = "",
+    q: str = "",
+    mine: bool = False,
+    current_username: str = "",
+) -> List[Dict[str, Any]]:
+    """统一兜底筛选器：无论上游原插件服是 v2 还是不认 productCategory/quality 的 v1，
+    返回给前端的每一条工坊商品都 100% 严格符合所选分类、品质、标签与关键词条件。"""
+    cat_f = (product_category or "").strip()
+    if cat_f == "全部":
+        cat_f = ""
+    type_f = (item_type or "").strip()
+    if type_f == "全部":
+        type_f = ""
+    qual_f = (quality or "").strip()
+    if qual_f == "全部":
+        qual_f = ""
+    tag_f = (tag or "").strip().lower()
+    q_low = (q or "").strip().lower()
+    cur_u = (current_username or "").strip().lower()
+
+    out: List[Dict[str, Any]] = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        if mine:
+            is_mine_flag = bool(it.get("isMine")) or (
+                bool(cur_u) and str(it.get("authorName") or "").strip().lower() == cur_u
+            )
+            if not is_mine_flag:
+                continue
+        if cat_f and str(it.get("productCategory") or "").strip() != cat_f:
+            continue
+        if type_f and str(it.get("itemType") or "").strip() != type_f:
+            continue
+        if qual_f and str(it.get("quality") or "").strip() != qual_f:
+            continue
+        if tag_f:
+            tags_low = [str(t).strip().lower() for t in (it.get("tags") or []) if str(t).strip()]
+            if tag_f not in tags_low:
+                continue
+        if q_low:
+            hay = " ".join(
+                [
+                    str(it.get("name") or ""),
+                    str(it.get("authorName") or ""),
+                    str(it.get("summary") or ""),
+                    str(it.get("worldName") or ""),
+                    str(it.get("productCategory") or ""),
+                    str(it.get("itemType") or ""),
+                    " ".join(str(t) for t in (it.get("tags") or [])),
+                ]
+            ).lower()
+            if q_low not in hay:
+                continue
+        out.append(it)
+    return out
+
+
 def _parse_upstream_item_package(raw_entry: Dict[str, Any]) -> Dict[str, Any]:
     """从上游 v2 worldbook/default-item 记录里解析出结构化 package（兼容 JSON content 与已展开字段）。"""
     content = raw_entry.get("content")
@@ -1966,11 +2120,216 @@ def _parse_upstream_item_package(raw_entry: Dict[str, Any]) -> Dict[str, Any]:
     return {}
 
 
+def make_external_scope_key(server_url: str, external_username: str = "") -> str:
+    """生成「原插件服务器 origin + 原服用户名」的稳定隔离指纹，防止跨服或切换账号时已收录状态串台。"""
+    raw_url = (server_url or "").strip().rstrip("/")
+    parsed = urlparse(raw_url)
+    origin = f"{(parsed.scheme or 'http').lower()}://{(parsed.netloc or raw_url).lower()}"
+    uname = (external_username or "").strip().lower()
+    raw_key = f"{origin}|{uname}"
+    return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:12]
+
+
+def extract_upstream_license_items(raw_payload: Any) -> List[Dict[str, Any]]:
+    """从原插件服务器 `/api/archive?kind=license` 响应中提取标准化已收录授权记录列表。"""
+    if not isinstance(raw_payload, dict):
+        return []
+    raw_list = raw_payload.get("items")
+    if not isinstance(raw_list, list):
+        raw_list = raw_payload.get("licenses")
+    if not isinstance(raw_list, list):
+        raw_list = raw_payload.get("entries")
+    if not isinstance(raw_list, list):
+        raw_list = raw_payload.get("data") if isinstance(raw_payload.get("data"), list) else []
+
+    out: List[Dict[str, Any]] = []
+    for row in raw_list:
+        if not isinstance(row, dict):
+            continue
+        eid = str(row.get("entryId") or row.get("entry_id") or row.get("id") or "").strip()
+        if not eid:
+            continue
+        pkg = _parse_upstream_item_package(row)
+        meta = pkg.get("meta") if isinstance(pkg.get("meta"), dict) else {}
+        item_blk = pkg.get("item") if isinstance(pkg.get("item"), dict) else {}
+        out.append(
+            {
+                "entryId": eid,
+                "name": str(
+                    row.get("name")
+                    or item_blk.get("item_name")
+                    or item_blk.get("name")
+                    or meta.get("name")
+                    or "原服已收录道具"
+                ).strip(),
+                "authorName": str(row.get("authorName") or row.get("author_name") or meta.get("author") or "").strip(),
+                "category": str(
+                    row.get("productCategory")
+                    or meta.get("product_category")
+                    or row.get("category")
+                    or item_blk.get("category")
+                    or ""
+                ).strip(),
+                "quality": str(row.get("quality") or item_blk.get("quality") or meta.get("quality") or "普通").strip(),
+                "redeemPrice": _safe_int(
+                    row.get("redeemPrice")
+                    if row.get("redeemPrice") is not None
+                    else meta.get("redeem_price", 0),
+                    0,
+                    0,
+                    999999999,
+                ),
+                "hasNewVersion": False,
+                "snapshot": pkg,
+                "collectedAt": str(row.get("collectedAt") or row.get("createdAt") or row.get("updatedAt") or ""),
+                "source": "external",
+            }
+        )
+    return out
+
+
+def record_external_workshop_collection(
+    db: Session,
+    user_id: str,
+    *,
+    server_url: str,
+    external_username: str,
+    entry_id: str,
+    item_meta: Optional[Dict[str, Any]] = None,
+    raw_upstream: Optional[Dict[str, Any]] = None,
+) -> ArcadiaArchiveRecord:
+    """将原插件服已成功收录的条目幂等持久化到墨屿归档表（kind='ext_license'），
+    确保切换页签、刷新或上游列表未回传 owned 时依然永久保持「已收录」并在档案页可见。"""
+    clean_eid = (entry_id or "").strip()
+    scope_hash = make_external_scope_key(server_url, external_username)
+    rec_key = f"{scope_hash}:{clean_eid}"[:96]
+    meta_in = item_meta if isinstance(item_meta, dict) else {}
+    up_in = raw_upstream if isinstance(raw_upstream, dict) else {}
+    up_item = up_in.get("item") if isinstance(up_in.get("item"), dict) else {}
+    pkg = meta_in.get("package") if isinstance(meta_in.get("package"), dict) else {}
+    if not pkg and up_item:
+        pkg = _parse_upstream_item_package(up_item)
+    pkg_meta = pkg.get("meta") if isinstance(pkg.get("meta"), dict) else {}
+    pkg_item = pkg.get("item") if isinstance(pkg.get("item"), dict) else {}
+
+    title = str(
+        meta_in.get("name")
+        or up_item.get("name")
+        or pkg_item.get("item_name")
+        or pkg_meta.get("name")
+        or clean_eid
+    ).strip()[:160]
+    author_name = str(
+        meta_in.get("authorName")
+        or up_item.get("authorName")
+        or pkg_meta.get("author")
+        or ""
+    ).strip()[:80]
+    category = str(
+        meta_in.get("productCategory")
+        or pkg_meta.get("product_category")
+        or meta_in.get("category")
+        or ""
+    ).strip()[:32]
+    quality = str(
+        meta_in.get("quality")
+        or pkg_item.get("quality")
+        or pkg_meta.get("quality")
+        or "普通"
+    ).strip()[:24]
+    redeem_price = _safe_int(
+        meta_in.get("redeemPrice")
+        if meta_in.get("redeemPrice") is not None
+        else pkg_meta.get("redeem_price", 0),
+        0,
+        0,
+        999999999,
+    )
+    now_iso = datetime.now(timezone.utc).isoformat()
+    payload = {
+        "entryId": clean_eid,
+        "scopeHash": scope_hash,
+        "serverUrl": (server_url or "").strip().rstrip("/"),
+        "externalUsername": (external_username or "").strip(),
+        "name": title,
+        "authorName": author_name,
+        "category": category,
+        "itemType": str(meta_in.get("itemType") or pkg_item.get("item_type") or "特殊道具").strip()[:32],
+        "quality": quality,
+        "pointPrice": _safe_int(meta_in.get("pointPrice"), 0, 0, 999999999),
+        "redeemPrice": redeem_price,
+        "worldName": str(meta_in.get("worldName") or pkg_meta.get("world_name") or "阿卡狄亚原服").strip()[:80],
+        "summary": str(meta_in.get("summary") or "").strip()[:240],
+        "snapshot": pkg,
+        "collectedAt": now_iso,
+        "source": "external",
+    }
+
+    existing = db.scalar(
+        select(ArcadiaArchiveRecord).where(
+            ArcadiaArchiveRecord.user_id == user_id,
+            ArcadiaArchiveRecord.kind == "ext_license",
+            ArcadiaArchiveRecord.record_key == rec_key,
+        )
+    )
+    if existing is not None:
+        existing.title = title
+        existing.data_json = json.dumps(payload, ensure_ascii=False)
+        existing.revision = int(existing.revision or 1) + 1
+        existing.updated_at = datetime.now(timezone.utc)
+        return existing
+    rec = ArcadiaArchiveRecord(
+        user_id=user_id,
+        kind="ext_license",
+        record_key=rec_key,
+        title=title,
+        data_json=json.dumps(payload, ensure_ascii=False),
+        revision=1,
+    )
+    db.add(rec)
+    return rec
+
+
+def load_external_collected_ids(
+    db: Session,
+    user_id: str,
+    *,
+    server_url: str,
+    external_username: str = "",
+) -> set[str]:
+    """加载当前用户在指定原插件服务器账号下已收录的全部条目 ID 集合。"""
+    scope_hash = make_external_scope_key(server_url, external_username)
+    prefix = f"{scope_hash}:"
+    rows = db.scalars(
+        select(ArcadiaArchiveRecord).where(
+            ArcadiaArchiveRecord.user_id == user_id,
+            ArcadiaArchiveRecord.kind == "ext_license",
+            ArcadiaArchiveRecord.record_key.like(f"{prefix}%"),
+        )
+    ).all()
+    ids: set[str] = set()
+    for r in rows:
+        try:
+            d = json.loads(r.data_json or "{}")
+            eid = str(d.get("entryId") or "").strip()
+            if eid:
+                ids.add(eid)
+                continue
+        except Exception:
+            pass
+        if r.record_key.startswith(prefix):
+            tail = r.record_key[len(prefix) :].strip()
+            if tail:
+                ids.add(tail)
+    return ids
+
+
 def normalize_upstream_workshop_items(
     raw_payload: Dict[str, Any],
     *,
     scope: str = "workshop",
     current_username: str = "",
+    owned_ids: Optional[set[str]] = None,
 ) -> List[Dict[str, Any]]:
     """将上游 /api/worldbook/workshop 或 /api/default-items 的条目标准化为墨屿兑换中心商品格式。"""
     raw_items = raw_payload.get("items")
@@ -1984,17 +2343,23 @@ def normalize_upstream_workshop_items(
         if not isinstance(row, dict):
             continue
         pkg = _parse_upstream_item_package(row)
+        v1_xml = _parse_v1_xml_entry(row.get("content")) if not pkg else {}
         meta = pkg.get("meta") if isinstance(pkg.get("meta"), dict) else {}
         item_blk = pkg.get("item") if isinstance(pkg.get("item"), dict) else {}
         disp = pkg.get("display") if isinstance(pkg.get("display"), dict) else {}
         lore = pkg.get("lore") if isinstance(pkg.get("lore"), dict) else {}
 
         eid = str(row.get("id") or row.get("defaultItemId") or row.get("entryId") or "").strip()
+        v1_name = ""
+        if v1_xml.get("item_name"):
+            first_line = v1_xml["item_name"].splitlines()[0].strip()
+            v1_name = re.sub(r"^(?:物品名称|名称|道具名称)\s*[:：]\s*", "", first_line).strip()
         name = str(
             row.get("name")
             or item_blk.get("item_name")
             or item_blk.get("name")
             or meta.get("name")
+            or v1_name
             or "未命名道具"
         ).strip()
         if not eid or not name:
@@ -2006,13 +2371,18 @@ def normalize_upstream_workshop_items(
             or meta.get("author")
             or ("主线工坊" if scope == "default_item" else "原服作者")
         ).strip()
-        cat = str(
+        raw_cat = str(
             row.get("productCategory")
             or meta.get("product_category")
+            or v1_xml.get("category")
             or row.get("category")
             or item_blk.get("category")
-            or "道具"
+            or ""
         ).strip()
+        v1_hint_text = " ".join(
+            part for part in (v1_name, v1_xml.get("item_data", ""), v1_xml.get("trigger_keywords", "")) if part
+        )
+        cat = _infer_standard_product_category(raw_cat, name, v1_hint_text)
         item_type = str(
             row.get("itemType")
             or item_blk.get("item_type")
@@ -2023,13 +2393,26 @@ def normalize_upstream_workshop_items(
             row.get("quality")
             or item_blk.get("quality")
             or meta.get("quality")
-            or "普通"
+            or v1_xml.get("quality")
+            or ""
         ).strip()
+        if quality not in ARCADIA_QUALITIES and v1_xml:
+            q_hay = f"{v1_xml.get('item_data', '')} {v1_name}"
+            for q_cand in ("禁忌", "神话", "传说", "史诗", "稀有", "非凡", "精良", "普通"):
+                if f"品质：{q_cand}" in q_hay or f"品质:{q_cand}" in q_hay or f"[{q_cand}]" in q_hay or f"【{q_cand}】" in q_hay:
+                    quality = q_cand
+                    break
         if quality not in ARCADIA_QUALITIES:
             quality = "普通"
 
         raw_tags = row.get("tags") or meta.get("tags") or []
         tags = [str(t).strip() for t in raw_tags if str(t).strip()][:16] if isinstance(raw_tags, list) else []
+        if not tags and v1_xml.get("trigger_keywords"):
+            tags = [
+                t.strip()
+                for t in re.split(r"[,，、;；\s]+", v1_xml["trigger_keywords"])
+                if t.strip()
+            ][:12]
 
         point_price = _safe_int(
             row.get("pointPrice") if row.get("pointPrice") is not None else meta.get("point_price"),
@@ -2037,24 +2420,51 @@ def normalize_upstream_workshop_items(
             0,
             999999999,
         )
+        v1_price = 0
+        if v1_xml.get("price"):
+            pm = re.search(r"\d+", v1_xml["price"])
+            if pm:
+                v1_price = _safe_int(pm.group(0), 0, 0, 999999999)
         redeem_price = _safe_int(
             row.get("redeemPrice")
             if row.get("redeemPrice") is not None
             else (
                 row.get("price")
                 if row.get("price") is not None
-                else meta.get("redeem_price", point_price)
+                else meta.get("redeem_price", v1_price if v1_xml else point_price)
             ),
             0,
             0,
             999999999,
         )
+        v1_summary = ""
+        if v1_xml:
+            v1_summary = (
+                v1_xml.get("item_data")
+                or v1_xml.get("core_effects")
+                or v1_xml.get("mechanism_usage")
+                or v1_name
+                or ""
+            ).strip()
         summary = str(
             row.get("summary")
             or disp.get("summary")
             or lore.get("mechanism_usage")
+            or v1_summary
             or (str(row.get("content") or "")[:180] if not pkg else "")
         ).strip()[:240]
+        if not pkg and v1_xml:
+            v1_effs = [
+                ln.strip().lstrip("-•·* ")
+                for ln in (v1_xml.get("core_effects") or "").splitlines()
+                if ln.strip()
+            ][:12]
+            pkg = {
+                "meta": {"author": author_name, "product_category": cat, "redeem_price": redeem_price, "point_price": point_price},
+                "item": {"item_name": v1_name or name, "category": cat, "item_type": item_type, "quality": quality, "effect": v1_effs},
+                "display": {"summary": summary},
+                "lore": {"mechanism_usage": v1_xml.get("mechanism_usage", "")},
+            }
 
         my_vote = str(row.get("myVote") or row.get("viewerReaction") or "").strip()
         if not my_vote:
@@ -2063,6 +2473,20 @@ def normalize_upstream_workshop_items(
             elif row.get("disliked"):
                 my_vote = "dislike"
 
+        is_owned_upstream = any(
+            bool(row.get(k))
+            for k in (
+                "collected",
+                "owned",
+                "isOwned",
+                "isCollected",
+                "hasCollected",
+                "viewerOwned",
+                "viewerCollected",
+                "userCollected",
+                "licensed",
+            )
+        )
         out.append(
             {
                 "id": eid,
@@ -2088,7 +2512,7 @@ def normalize_upstream_workshop_items(
                 "status": str(row.get("moderationStatus") or row.get("status") or "published"),
                 "revision": _safe_int(row.get("revision"), 1, 1),
                 "myVote": my_vote,
-                "owned": bool(row.get("collected") or row.get("owned") or scope == "default_item"),
+                "owned": bool(is_owned_upstream or (owned_ids is not None and eid in owned_ids) or scope == "default_item"),
                 "favorite": bool(row.get("favorite")),
                 "createdAt": str(row.get("createdAt") or ""),
                 "updatedAt": str(row.get("updatedAt") or ""),
@@ -2097,7 +2521,13 @@ def normalize_upstream_workshop_items(
     return out
 
 
-def load_arcadia_archive_bundle(db: Session, user: User, character_id: str = "") -> Dict[str, Any]:
+def load_arcadia_archive_bundle(
+    db: Session,
+    user: User,
+    character_id: str = "",
+    *,
+    external_licenses: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
     """汇总「档案」标签页数据：按 kind 独立分页查询，杜绝流水挤出私人道具与草稿。"""
     memory_bundle = load_session_native_memory_bundle(db, user, character_id=character_id)
 
@@ -2187,6 +2617,61 @@ def load_arcadia_archive_bundle(db: Session, user: User, character_id: str = "")
             )
         if inter.favorite and ent is not None and ent.status == "published":
             favorites.append(serialize_workshop_entry(ent, interaction=inter, current_user_id=user.id))
+
+    # 合并原插件服务器已收录兑换权（优先实时上游列表 + 本地 ext_license 持久化快照，按 entryId 去重）
+    seen_ext_ids: set[str] = set()
+    if external_licenses:
+        for ext_lic in external_licenses:
+            if not isinstance(ext_lic, dict):
+                continue
+            eid = str(ext_lic.get("entryId") or "").strip()
+            if not eid or eid in seen_ext_ids:
+                continue
+            seen_ext_ids.add(eid)
+            licenses.append(ext_lic)
+
+    acc_row = db.get(ArcadiaUserAccount, user.id)
+    ext_url = str(getattr(acc_row, "external_server_url", "") or "").strip() if acc_row else ""
+    ext_uname = str(getattr(acc_row, "external_username", "") or "").strip() if acc_row else ""
+    if ext_url:
+        scope_prefix = f"{make_external_scope_key(ext_url, ext_uname)}:"
+        ext_rows = list(
+            db.scalars(
+                select(ArcadiaArchiveRecord)
+                .where(
+                    ArcadiaArchiveRecord.user_id == user.id,
+                    ArcadiaArchiveRecord.kind == "ext_license",
+                    ArcadiaArchiveRecord.record_key.like(f"{scope_prefix}%"),
+                )
+                .order_by(desc(ArcadiaArchiveRecord.updated_at))
+                .limit(100)
+            ).all()
+        )
+        for rec in ext_rows:
+            try:
+                d = json.loads(rec.data_json or "{}")
+                if not isinstance(d, dict):
+                    continue
+            except Exception:
+                continue
+            eid = str(d.get("entryId") or "").strip()
+            if not eid or eid in seen_ext_ids:
+                continue
+            seen_ext_ids.add(eid)
+            licenses.append(
+                {
+                    "entryId": eid,
+                    "name": str(d.get("name") or rec.title or "原服已收录道具"),
+                    "authorName": str(d.get("authorName") or ""),
+                    "category": str(d.get("category") or ""),
+                    "quality": str(d.get("quality") or "普通"),
+                    "redeemPrice": _safe_int(d.get("redeemPrice"), 0, 0, 999999999),
+                    "hasNewVersion": False,
+                    "snapshot": d.get("snapshot") if isinstance(d.get("snapshot"), dict) else {},
+                    "collectedAt": str(d.get("collectedAt") or (rec.updated_at.isoformat() if rec.updated_at else "")),
+                    "source": "external",
+                }
+            )
 
     return {
         "chronicleCount": len(memory_bundle.get("storyEntries") or []),

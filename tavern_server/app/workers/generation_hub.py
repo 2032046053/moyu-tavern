@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from time import monotonic
 import hashlib
 from types import SimpleNamespace
+import httpx
 from sqlalchemy import update
 from dataclasses import dataclass, field
 import json
@@ -27,7 +28,12 @@ from ..engine.prompt_builder import insert_before_last_user
 from ..models.entities import ChatMessageEntity, ChatSession, OfficialModel, User, WalletHold, WalletTransaction
 from ..services.admin_ops import check_user_daily_spend_limit, record_system_error
 from ..services.wallet_holds import reserve, release_hold
-from ..services.llm_client import stream_llm_completion
+from ..services.llm_client import (
+    extract_llm_http_status_code,
+    format_llm_admin_error,
+    format_llm_user_error,
+    stream_llm_completion,
+)
 
 # 流式吐字正则重算与 SSE 广播节流窗口（秒）：兼顾 ~18fps 顺滑打字机与高并发低 CPU/带宽
 _STREAM_EMIT_INTERVAL_SEC = 0.055
@@ -83,15 +89,36 @@ class OfficialModelSnapshot:
 
 
 def _is_failover_eligible_error(exc: Exception) -> bool:
+    """判断官方模型主上游异常是否适合无缝故障转移至已配置的备用上游（含 402 欠费/额度耗尽、401/403 鉴权失效、429 限流、5xx 与网络超时）。"""
+    if isinstance(
+        exc,
+        (
+            TimeoutError,
+            asyncio.TimeoutError,
+            httpx.TimeoutException,
+            httpx.ConnectError,
+            httpx.RemoteProtocolError,
+            httpx.ReadError,
+        ),
+    ):
+        return True
+    code = extract_llm_http_status_code(exc)
+    if code in (401, 402, 403, 408, 429, 500, 502, 503, 504, 520, 522, 524, 529):
+        return True
     msg = str(exc or "").lower()
     return any(
         k in msg
         for k in (
+            "402",
             "429",
+            "500",
             "502",
             "503",
             "504",
             "529",
+            "payment required",
+            "insufficient",
+            "quota",
             "overloaded",
             "at capacity",
             "rate limit",
@@ -100,6 +127,8 @@ def _is_failover_eligible_error(exc: Exception) -> bool:
             "bad gateway",
             "service unavailable",
             "connection",
+            "余额不足",
+            "额度",
             "满载",
             "限流",
             "超时",
@@ -629,8 +658,9 @@ class GenerationHub:
                     ):
                         await asyncio.to_thread(
                             record_system_error,
-                            message=f"主渠道触发自动故障转移至备用上游：{primary_exc}",
+                            message=f"主渠道触发自动故障转移至备用上游：{format_llm_admin_error(primary_exc)}",
                             source="official_failover",
+                            status_code=extract_llm_http_status_code(primary_exc),
                             user_id=user_id,
                             model_name=model_snapshot.model_name,
                         )
@@ -705,9 +735,12 @@ class GenerationHub:
                             override_usage=retry_usage,
                         )
                     except Exception as retry_exc:
-                        raise RuntimeError(
-                            f"检测到预设内容异常输出，自动纠偏重试时上游报错：{retry_exc}"
-                        ) from retry_exc
+                        safe_retry_msg = format_llm_user_error(
+                            retry_exc,
+                            is_official=active_target_model is not None,
+                            model_label=active_target_model.display_name if active_target_model else "",
+                        )
+                        raise RuntimeError(f"自动纠偏重试失败：{safe_retry_msg}") from retry_exc
 
                     if not task_state.raw_buffer.strip():
                         raise RuntimeError("检测到预设内容异常输出，自动纠偏后返回空内容，请点击重新生成（本次未扣费）")
@@ -1030,7 +1063,7 @@ class GenerationHub:
                 pass
         except asyncio.CancelledError:
             task_state.aborted = True
-            task_state.finished = True
+            should_release = held
             def _cancel_worker_db():
                 with SessionLocal.begin() as cancel_db:
                     self._persist_message(
@@ -1041,20 +1074,35 @@ class GenerationHub:
                         msg_status="aborted",
                         status_data=None,
                     )
+                    if should_release:
+                        release_hold(cancel_db, user_id, task_state.task_id)
             await asyncio.to_thread(_cancel_worker_db)
+            if should_release:
+                held = False
+            task_state.finished = True
             await self._broadcast(
                 task_state,
                 "done",
                 {"content": task_state.display_text, "statusData": None, "aborted": True},
             )
         except Exception as exc:
-            err_msg = f"生成异常：{exc}"
+            is_official_req = model_snapshot is not None
+            model_disp = model_snapshot.display_name if model_snapshot is not None else ""
+            friendly = format_llm_user_error(
+                exc,
+                is_official=is_official_req,
+                model_label=model_disp,
+            )
+            err_msg = friendly if friendly.startswith("生成异常：") else f"生成异常：{friendly}"
+            admin_err = format_llm_admin_error(exc)
+            err_status_code = extract_llm_http_status_code(exc)
             task_state.error = err_msg
-            task_state.finished = True
+            should_release = held
             def _record_and_persist_error():
                 record_system_error(
-                    message=str(exc),
+                    message=admin_err,
                     source="chat_generation",
+                    status_code=err_status_code,
                     user_id=user_id,
                     model_name=model_snapshot.model_name if model_snapshot else "",
                 )
@@ -1067,7 +1115,12 @@ class GenerationHub:
                         msg_status="error",
                         status_data=None,
                     )
+                    if should_release:
+                        release_hold(err_db, user_id, task_state.task_id)
             await asyncio.to_thread(_record_and_persist_error)
+            if should_release:
+                held = False
+            task_state.finished = True
             await self._broadcast(task_state, "error", {"message": err_msg})
         finally:
             try:

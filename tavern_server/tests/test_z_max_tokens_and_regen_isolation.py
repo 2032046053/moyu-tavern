@@ -870,3 +870,145 @@ async def test_regenerate_blocks_preset_and_nde_context_leak_with_auto_retry(mon
     assert "<current_event>" not in guard_msgs[0]["content"]
 
 
+@pytest.mark.asyncio
+async def test_upstream_402_failover_sanitization_and_no_history_pollution(monkeypatch):
+    """回归：上游返回 402 Payment Required（如 https://sugarberry.cc/v1/chat/completions）时：
+    1. 官方模型若已配置备用上游，402 必须自动无缝切至备用上游成功生成；
+    2. 未配备用上游或备用也失败时，返回给前端与气泡的提示必须为清晰中文、严禁泄露上游 URL/MDN 链接/API Key，且 100% 释放预占余额；
+    3. 产生的 status='error' 报错占位消息，在下一轮发送消息时绝不污染上下文历史发给模型。
+    """
+    import httpx
+    from sqlalchemy import desc, select
+    from app.models.entities import OfficialModel, SystemErrorLog, User
+    from app.services.llm_client import format_llm_user_error
+
+    # 1. 单元测试：无论官方还是自定义渠道，402 报错均绝不泄露中转站 URL 与 MDN 英文链接
+    fake_req = httpx.Request("POST", "https://sugarberry.cc/v1/chat/completions")
+    fake_resp = httpx.Response(
+        402,
+        request=fake_req,
+        json={"error": {"message": "Insufficient balance for sk-secret1234567890"}},
+    )
+    exc_402 = httpx.HTTPStatusError(
+        "Client error '402 Payment Required' for url 'https://sugarberry.cc/v1/chat/completions'\n"
+        "For more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/402",
+        request=fake_req,
+        response=fake_resp,
+    )
+    msg_off = format_llm_user_error(exc_402, is_official=True, model_label="云端主力")
+    assert "402" in msg_off and "未扣费" in msg_off
+    assert "sugarberry.cc" not in msg_off
+    assert "developer.mozilla.org" not in msg_off
+    assert "sk-secret" not in msg_off
+
+    msg_cus = format_llm_user_error(exc_402, is_official=False)
+    assert "自定义模型接口" in msg_cus and "402" in msg_cus
+    assert "sugarberry.cc" not in msg_cus
+
+    # 2. 端到端测试：先不配备用上游 -> 触发 402 -> 验证脱敏气泡/零扣费/后台记 402 日志/下一轮历史无报错污染
+    user_id, token, char_id = _ensure_user_and_char(f"err402_{uuid.uuid4().hex[:8]}@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    with SessionLocal() as db:
+        om_no_fb = OfficialModel(
+            display_name="测试官方402无备",
+            model_name="claude-test-402",
+            base_url="https://sugarberry.cc/v1",
+            api_key="sk-official-primary-key",
+            input_price_per_m=1.0,
+            output_price_per_m=2.0,
+            is_enabled=True,
+        )
+        om_with_fb = OfficialModel(
+            display_name="测试官方402有备",
+            model_name="claude-test-402-fb",
+            base_url="https://sugarberry.cc/v1",
+            api_key="sk-official-primary-key",
+            fallback_base_url="https://backup.example.com/v1",
+            fallback_api_key="sk-official-backup-key",
+            fallback_model_name="claude-backup-ok",
+            input_price_per_m=1.0,
+            output_price_per_m=2.0,
+            is_enabled=True,
+        )
+        db.add(om_no_fb)
+        db.add(om_with_fb)
+        db.flush()
+        u = db.get(User, user_id)
+        assert u is not None
+        u.wallet_balance = 10.0
+        u.llm_channel_mode = "official"
+        u.official_model_id = om_no_fb.id
+        db.commit()
+        om_with_fb_id = om_with_fb.id
+
+    seen_histories: list[list[dict]] = []
+
+    async def _fake_stream_402(**kwargs):
+        om = kwargs.get("official_model")
+        seen_histories.append(list(kwargs.get("messages") or []))
+        if om is not None and "sugarberry.cc" in (om.base_url or ""):
+            raise exc_402
+        yield "备用上游无缝接管，正常演绎本轮剧情正文！"
+
+    monkeypatch.setattr(gen_hub_module, "stream_llm_completion", _fake_stream_402)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        init_res = await client.get(f"/api/chats/by-character/{char_id}", headers=headers)
+        assert init_res.status_code == 200
+        chat_id = init_res.json()["chat"]["id"]
+
+        # 2a. 主渠道 402 且无备用：报错脱敏、未扣费
+        r1 = await client.post(
+            f"/api/chats/{chat_id}/messages",
+            headers=headers,
+            json={"content": "第一轮测试 402 脱敏"},
+        )
+        assert r1.status_code == 200, r1.text
+        t1_id = r1.json()["taskId"]
+        await _wait_task_finished(t1_id)
+        ts1 = gen_hub_module.generation_hub.get_task(t1_id)
+        assert ts1 is not None and ts1.error is not None
+        assert "sugarberry.cc" not in ts1.error
+        assert "developer.mozilla.org" not in ts1.error
+        assert "HTTP 402" in ts1.error
+
+        with SessionLocal() as db:
+            u = db.get(User, user_id)
+            assert u is not None and abs(float(u.wallet_balance) - 10.0) < 1e-6
+            latest_err = db.scalar(
+                select(SystemErrorLog)
+                .where(SystemErrorLog.user_id == user_id)
+                .order_by(desc(SystemErrorLog.created_at))
+            )
+            assert latest_err is not None
+            assert latest_err.status_code == 402
+            assert "sk-secret" not in (latest_err.message or "")
+
+        # 2b. 切换为带备用上游的官方模型，再发第二轮消息：
+        #     (1) 主上游 402 自动无缝切到备用上游成功生成；
+        #     (2) 第一轮报错占位消息 `*生成异常：...*` 绝不能出现在第二轮发给模型的历史上下文中！
+        with SessionLocal() as db:
+            u = db.get(User, user_id)
+            assert u is not None
+            u.official_model_id = om_with_fb_id
+            db.commit()
+
+        r2 = await client.post(
+            f"/api/chats/{chat_id}/messages",
+            headers=headers,
+            json={"content": "第二轮验证402自动故障转移与历史洁净"},
+        )
+        assert r2.status_code == 200, r2.text
+        t2_id = r2.json()["taskId"]
+        await _wait_task_finished(t2_id)
+        ts2 = gen_hub_module.generation_hub.get_task(t2_id)
+        assert ts2 is not None and ts2.error is None
+        assert "备用上游无缝接管" in ts2.display_text
+        # seen_histories[-1] 是第二轮切备用上游时发给模型的消息，绝不能包含第一轮的“生成异常”
+        last_prompt_blob = "\n".join(str(m.get("content") or "") for m in seen_histories[-1])
+        assert "生成异常" not in last_prompt_blob
+        assert "HTTP 402" not in last_prompt_blob
+
+
+

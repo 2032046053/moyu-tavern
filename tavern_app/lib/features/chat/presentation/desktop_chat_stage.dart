@@ -2580,7 +2580,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
                                         onDelete: () =>
                                             controller.deleteMessage(msg.id),
                                         onPlayVoice: msg.role ==
-                                                MessageRole.assistant
+                                                    MessageRole.assistant &&
+                                                !msg.isErrorPlaceholder
                                             ? () => voiceCtrl.toggleSpeakMessage(
                                                   messageId: msg.id,
                                                   rawText: msg.content,
@@ -2591,7 +2592,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
                                                 )
                                             : null,
                                         onPeekInnerThought: msg.role ==
-                                                MessageRole.assistant
+                                                    MessageRole.assistant &&
+                                                !msg.isErrorPlaceholder
                                             ? () => showInnerThoughtSheet(
                                                   context,
                                                   characterId: activeChar.id,
@@ -2610,8 +2612,9 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
                                                 )
                                             : null,
                                         onCreatePolaroid: msg.content
-                                                .trim()
-                                                .isNotEmpty
+                                                    .trim()
+                                                    .isNotEmpty &&
+                                                !msg.isErrorPlaceholder
                                             ? () async {
                                                 final saved =
                                                     await showCreatePolaroidSheet(
@@ -2658,7 +2661,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
                                               }
                                             : null,
                                         onCreateQuotePoster:
-                                            msg.content.trim().isNotEmpty
+                                            msg.content.trim().isNotEmpty &&
+                                                    !msg.isErrorPlaceholder
                                                 ? () => unawaited(
                                                       showQuotePosterSheet(
                                                         context,
@@ -2683,6 +2687,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
                                                 : null,
                                         onGenerateIllustration:
                                             msg.role == MessageRole.assistant &&
+                                                    !msg.isErrorPlaceholder &&
                                                     msg.content.trim().isNotEmpty
                                                 ? () => unawaited(
                                                       triggerIllustrationForMessage(
@@ -2692,6 +2697,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
                                                 : null,
                                         onContinueMessage:
                                             msg.role == MessageRole.assistant &&
+                                                    !msg.isErrorPlaceholder &&
                                                     !msg.isStreaming &&
                                                     !msg.isVoice &&
                                                     msg.content.trim().isNotEmpty
@@ -2702,7 +2708,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
                                                     )
                                                 : null,
                                         onSelectPresetChoice:
-                                            msg.role == MessageRole.assistant
+                                            msg.role == MessageRole.assistant &&
+                                                    !msg.isErrorPlaceholder
                                                 ? (choiceText) {
                                                     if (!session.isGenerating) {
                                                       unawaited(
@@ -2721,7 +2728,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
                                                   }
                                                 : null,
                                         onFillPresetChoice:
-                                            msg.role == MessageRole.assistant
+                                            msg.role == MessageRole.assistant &&
+                                                    !msg.isErrorPlaceholder
                                                 ? (choiceText) {
                                                     _externalInputSeed.value =
                                                         null;
@@ -2737,6 +2745,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
                                             .errorForMessage(msg.id),
                                         onRetryIllustrationDirect:
                                             msg.role == MessageRole.assistant &&
+                                                    !msg.isErrorPlaceholder &&
                                                     msg.content
                                                         .trim()
                                                         .isNotEmpty
@@ -2749,6 +2758,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
                                                 : null,
                                         onEditPromptRetryIllustration:
                                             msg.role == MessageRole.assistant &&
+                                                    !msg.isErrorPlaceholder &&
                                                     msg.content
                                                         .trim()
                                                         .isNotEmpty

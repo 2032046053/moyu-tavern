@@ -40,6 +40,7 @@ from ..services.arcadia_hydration import (
 from ..services.arcadia_service import (
     ARCADIA_QUALITIES,
     ARCADIA_QUEST_RANKS,
+    V2_TO_V1_LEGACY_CATEGORY,
     _append_ledger,
     _build_v2_item_package,
     _extract_upstream_error,
@@ -48,13 +49,17 @@ from ..services.arcadia_service import (
     ensure_arcadia_user_account,
     ensure_default_workshop_seeded,
     export_arcadia_item_to_worldbook,
+    extract_upstream_license_items,
+    filter_workshop_items,
     get_arcadia_upstream_snapshot,
     load_arcadia_archive_bundle,
+    load_external_collected_ids,
     login_external_arcadia_server,
     normalize_arcadia_session_state,
     normalize_upstream_chat_messages,
     normalize_upstream_workshop_items,
     proxy_external_arcadia_request,
+    record_external_workshop_collection,
     register_external_arcadia_server,
     run_arcadia_ai_edit,
     serialize_workshop_entry,
@@ -96,6 +101,7 @@ class ArcadiaCollectRequest(BaseModel):
     expectedPrice: int = Field(default=0, ge=0, le=999999999)
     ifUpdatedAt: str = Field(default="", max_length=64)
     source: str = Field(default="auto", max_length=16)
+    externalItem: Optional[Dict[str, Any]] = None
 
 
 class ArcadiaRedeemToBagRequest(BaseModel):
@@ -379,10 +385,55 @@ async def list_arcadia_workshop(
         ext_items: List[Dict[str, Any]] = []
         ext_points: Optional[int] = None
         ext_user = str(getattr(acc, "external_username", "") or "")
+        ext_base = str(acc.external_server_url or "")
+        ext_tok = str(acc.external_token or "")
+        # 读取墨屿本地为当前原插件服账号持久化的已收录条目 ID（兜底兼容不返回 owned 的旧版/社区服）
+        merged_owned_ids: set[str] = load_external_collected_ids(
+            db,
+            current_user.id,
+            server_url=ext_base,
+            external_username=ext_user,
+        )
         # 上游工坊允许 limit 为 10 / 20 / 50
         up_limit = 50 if limit >= 30 else (20 if limit >= 15 else 10)
         try:
-            if scope in ("all", "workshop") or mine:
+            async def _fetch_upstream_licenses() -> set[str]:
+                try:
+                    lic_res = await proxy_external_arcadia_request(
+                        base_url=ext_base,
+                        path="/api/archive?kind=license&limit=100",
+                        method="GET",
+                        token=ext_tok,
+                    )
+                    if lic_res.get("ok") and isinstance(lic_res.get("data"), dict):
+                        return {
+                            x["entryId"]
+                            for x in extract_upstream_license_items(lic_res["data"])
+                            if x.get("entryId")
+                        }
+                except Exception:
+                    pass
+                return set()
+
+            async def _fetch_upstream_me() -> Optional[Dict[str, Any]]:
+                try:
+                    me_res = await proxy_external_arcadia_request(
+                        base_url=ext_base,
+                        path="/api/auth/me",
+                        method="GET",
+                        token=ext_tok,
+                    )
+                    if me_res.get("ok") and isinstance(me_res.get("data"), dict):
+                        u_info = me_res["data"].get("user")
+                        if isinstance(u_info, dict):
+                            return u_info
+                except Exception:
+                    pass
+                return None
+
+            async def _fetch_workshop_page() -> Optional[Dict[str, Any]]:
+                if not (scope in ("all", "workshop") or mine):
+                    return None
                 params: Dict[str, Any] = {"limit": up_limit, "offset": offset}
                 if mine:
                     params["mine"] = "1"
@@ -399,61 +450,152 @@ async def list_arcadia_workshop(
                 if sort in ("likes_desc", "downloads_desc", "oldest", "newest"):
                     params["sort"] = sort
                 qs = urlencode(params)
-                res = await proxy_external_arcadia_request(
-                    base_url=acc.external_server_url,
+                return await proxy_external_arcadia_request(
+                    base_url=ext_base,
                     path=f"/api/worldbook/workshop?{qs}",
                     method="GET",
-                    token=acc.external_token,
+                    token=ext_tok,
                 )
-                if res.get("status") == 401:
+
+            async def _fetch_default_items() -> Optional[Dict[str, Any]]:
+                if mine or scope not in ("all", "default_item"):
+                    return None
+                try:
+                    return await proxy_external_arcadia_request(
+                        base_url=ext_base,
+                        path=f"/api/default-items?offset={offset}",
+                        method="GET",
+                        token=ext_tok,
+                    )
+                except Exception:
+                    return None
+
+            ws_res, d_res, upstream_lic_ids, me_user = await asyncio.gather(
+                _fetch_workshop_page(),
+                _fetch_default_items(),
+                _fetch_upstream_licenses(),
+                _fetch_upstream_me(),
+            )
+            merged_owned_ids |= upstream_lic_ids
+
+            if ws_res is not None:
+                if ws_res.get("status") == 401:
                     raise HTTPException(status_code=401, detail="原插件服务器登录已失效，请重新使用账号密码登录")
-                if not res.get("ok"):
+                if not ws_res.get("ok"):
                     raise HTTPException(
                         status_code=502,
-                        detail=_extract_upstream_error(res.get("data"), f"原服兑换中心异常（HTTP {res.get('status')}）"),
+                        detail=_extract_upstream_error(ws_res.get("data"), f"原服兑换中心异常（HTTP {ws_res.get('status')}）"),
                     )
-                data_obj = res.get("data") if isinstance(res.get("data"), dict) else {}
-                ext_items.extend(
-                    normalize_upstream_workshop_items(data_obj, scope="workshop", current_username=ext_user)
+                data_obj = ws_res.get("data") if isinstance(ws_res.get("data"), dict) else {}
+                ws_norm = normalize_upstream_workshop_items(
+                    data_obj,
+                    scope="workshop",
+                    current_username=ext_user,
+                    owned_ids=merged_owned_ids,
                 )
-
-            if not mine and scope in ("all", "default_item"):
-                d_res = await proxy_external_arcadia_request(
-                    base_url=acc.external_server_url,
-                    path=f"/api/default-items?offset={offset}",
-                    method="GET",
-                    token=acc.external_token,
+                has_local_filter = bool(
+                    (productCategory.strip() and productCategory.strip() != "全部")
+                    or (itemType.strip() and itemType.strip() != "全部")
+                    or (quality.strip() and quality.strip() != "全部")
+                    or tag.strip()
+                    or q.strip()
                 )
-                if d_res.get("ok") and isinstance(d_res.get("data"), dict):
-                    def_items = normalize_upstream_workshop_items(
-                        d_res["data"], scope="default_item", current_username=ext_user
+                upstream_supports_v2_filter = bool(data_obj.get("qualityFilter") or data_obj.get("tagFilter"))
+                # 兼容 v1 / 旧版原插件服：若上游忽略了 productCategory/quality（未声明 v2 过滤标志）且首页命中不足，
+                # 自动并发按 v1 category 映射或顺延翻页多拉最多 3 页候选条目，再执行严格二次过滤，既不漏数据也不混入无关分类！
+                if has_local_filter and not upstream_supports_v2_filter:
+                    ws_filtered = filter_workshop_items(
+                        ws_norm,
+                        product_category=productCategory,
+                        item_type=itemType,
+                        quality=quality,
+                        tag=tag,
+                        q=q,
+                        mine=mine,
+                        current_username=ext_user,
                     )
-                    # 主线道具若带前端筛选，做一次本地过滤保持一致体验
-                    q_low = q.strip().lower()
-                    for di in def_items:
-                        if productCategory.strip() and productCategory.strip() != "全部" and di["productCategory"] != productCategory.strip():
-                            continue
-                        if quality.strip() and quality.strip() != "全部" and di["quality"] != quality.strip():
-                            continue
-                        if q_low and q_low not in f"{di['name']} {di['summary']} {di['authorName']}".lower():
-                            continue
-                        ext_items.append(di)
+                    extra_tasks = []
+                    v1_cat = V2_TO_V1_LEGACY_CATEGORY.get(productCategory.strip(), "")
+                    if v1_cat and not mine:
+                        v1_params: Dict[str, Any] = {"limit": up_limit, "offset": offset, "category": v1_cat}
+                        if q.strip():
+                            v1_params["q"] = q.strip()
+                        extra_tasks.append(
+                            proxy_external_arcadia_request(
+                                base_url=ext_base,
+                                path=f"/api/worldbook/workshop?{urlencode(v1_params)}",
+                                method="GET",
+                                token=ext_tok,
+                            )
+                        )
+                    up_total = int(data_obj.get("total") or 0)
+                    page_step = max(len(ws_norm), 10)
+                    if len(ws_filtered) < limit and up_total > offset + page_step:
+                        for page_idx in range(1, 4):
+                            nxt_off = offset + page_step * page_idx
+                            if nxt_off >= up_total:
+                                break
+                            p_more: Dict[str, Any] = {"limit": up_limit, "offset": nxt_off}
+                            if mine:
+                                p_more["mine"] = "1"
+                            if q.strip():
+                                p_more["q"] = q.strip()
+                            extra_tasks.append(
+                                proxy_external_arcadia_request(
+                                    base_url=ext_base,
+                                    path=f"/api/worldbook/workshop?{urlencode(p_more)}",
+                                    method="GET",
+                                    token=ext_tok,
+                                )
+                            )
+                    if extra_tasks:
+                        extra_results = await asyncio.gather(*extra_tasks, return_exceptions=True)
+                        seen_ws_ids = {x["id"] for x in ws_norm}
+                        for er in extra_results:
+                            if isinstance(er, dict) and er.get("ok") and isinstance(er.get("data"), dict):
+                                more_items = normalize_upstream_workshop_items(
+                                    er["data"],
+                                    scope="workshop",
+                                    current_username=ext_user,
+                                    owned_ids=merged_owned_ids,
+                                )
+                                for mi in more_items:
+                                    if mi["id"] not in seen_ws_ids:
+                                        seen_ws_ids.add(mi["id"])
+                                        ws_norm.append(mi)
+                ext_items.extend(ws_norm)
 
-            # 顺带拉取一次原服最新积分（容错）
-            try:
-                me_res = await proxy_external_arcadia_request(
-                    base_url=acc.external_server_url,
-                    path="/api/auth/me",
-                    method="GET",
-                    token=acc.external_token,
+            if d_res is not None and d_res.get("ok") and isinstance(d_res.get("data"), dict):
+                def_items = normalize_upstream_workshop_items(
+                    d_res["data"],
+                    scope="default_item",
+                    current_username=ext_user,
+                    owned_ids=merged_owned_ids,
                 )
-                if me_res.get("ok") and isinstance(me_res.get("data"), dict):
-                    u_info = me_res["data"].get("user") if isinstance(me_res["data"].get("user"), dict) else {}
-                    if "points" in u_info:
-                        ext_points = int(u_info["points"] or 0)
-                        _persist_external_profile_snapshot(db, acc, user_data=u_info)
-            except Exception:
-                pass
+                ext_items.extend(def_items)
+
+            # 无论原插件服是 v2 还是 v1，最终统一做一次严格本地过滤与去重，彻底杜绝切换分类/品质标签后仍返回无关商品
+            ext_items = filter_workshop_items(
+                ext_items,
+                product_category=productCategory,
+                item_type=itemType,
+                quality=quality,
+                tag=tag,
+                q=q,
+                mine=mine,
+                current_username=ext_user,
+            )
+            dedup_ext: List[Dict[str, Any]] = []
+            seen_final_ids: set[str] = set()
+            for item_row in ext_items:
+                if item_row["id"] not in seen_final_ids:
+                    seen_final_ids.add(item_row["id"])
+                    dedup_ext.append(item_row)
+            ext_items = dedup_ext
+
+            if isinstance(me_user, dict) and "points" in me_user:
+                ext_points = int(me_user["points"] or 0)
+                _persist_external_profile_snapshot(db, acc, user_data=me_user)
         except HTTPException:
             raise
         except ValueError as exc:
@@ -600,7 +742,7 @@ async def publish_arcadia_workshop_item(
                 token=acc.external_token,
                 body={
                     "name": req.name.strip(),
-                    "category": "商品",
+                    "category": V2_TO_V1_LEGACY_CATEGORY.get(cat, "商品"),
                     "productCategory": cat,
                     "itemType": item_type,
                     "quality": quality,
@@ -772,10 +914,17 @@ async def vote_arcadia_workshop_item(
             )
         up_data = res.get("data") if isinstance(res.get("data"), dict) else {}
         up_item = up_data.get("item") if isinstance(up_data.get("item"), dict) else {}
+        local_owned = load_external_collected_ids(
+            db,
+            current_user.id,
+            server_url=acc.external_server_url or "",
+            external_username=acc.external_username or "",
+        )
         norm_list = normalize_upstream_workshop_items(
             {"items": [up_item]} if up_item else {"items": []},
             scope="workshop",
             current_username=acc.external_username or "",
+            owned_ids=local_owned,
         )
         return {"ok": True, "source": "external", "item": norm_list[0] if norm_list else up_item}
 
@@ -836,18 +985,39 @@ async def collect_arcadia_workshop_item(
     acc = ensure_arcadia_user_account(db, current_user, commit=False)
     if _resolve_network_source(acc, req.source) == "external":
         db.commit()
+        ext_base = str(acc.external_server_url or "")
+        ext_tok = str(acc.external_token or "")
+        ext_user = str(acc.external_username or "")
+        is_free_req = int(req.expectedPrice or 0) == 0 and bool(req.free)
         try:
             res = await proxy_external_arcadia_request(
-                base_url=acc.external_server_url,
+                base_url=ext_base,
                 path=f"/api/worldbook/workshop/{quote(entry_id, safe='')}/collect",
                 method="POST",
-                token=acc.external_token,
+                token=ext_tok,
                 body={
-                    "free": bool(req.expectedPrice == 0 and req.free),
+                    "free": is_free_req,
                     "expectedPrice": int(req.expectedPrice or 0),
                     "ifUpdatedAt": req.ifUpdatedAt.strip() or datetime.now(timezone.utc).isoformat(),
                 },
             )
+            # 兼容原插件服 v1（无 /collect 仅支持 /download）或旧版 <Item_Name> 免费文本条目：
+            # 仅在明确为免费条目（expectedPrice == 0）且上游因无接口(404/405)或非 v2 商品格式(400)拒绝时，回退至 /download 收录。
+            if not res.get("ok") and is_free_req:
+                st_code = int(res.get("status") or 0)
+                err_txt = _extract_upstream_error(res.get("data"), "")
+                can_fallback_download = st_code in (404, 405) or (
+                    st_code == 400 and ("v2" in err_txt.lower() or "格式" in err_txt or "商品" in err_txt)
+                )
+                if can_fallback_download:
+                    dl_res = await proxy_external_arcadia_request(
+                        base_url=ext_base,
+                        path=f"/api/worldbook/workshop/{quote(entry_id, safe='')}/download",
+                        method="POST",
+                        token=ext_tok,
+                    )
+                    if dl_res.get("ok"):
+                        res = dl_res
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         except Exception as exc:
@@ -865,6 +1035,18 @@ async def collect_arcadia_workshop_item(
         up_data = res.get("data") if isinstance(res.get("data"), dict) else {}
         if isinstance(up_data.get("user"), dict):
             _persist_external_profile_snapshot(db, acc, user_data=up_data["user"])
+        # 双写持久化本次原插件服已收录记录到墨屿归档表，彻底根治切换标签重新拉列表后回退为未收录的问题
+        record_external_workshop_collection(
+            db,
+            current_user.id,
+            server_url=ext_base,
+            external_username=ext_user,
+            entry_id=entry_id,
+            item_meta=req.externalItem if isinstance(req.externalItem, dict) else None,
+            raw_upstream=up_data,
+        )
+        db.commit()
+
         pts = up_data.get("points")
         if pts is None and isinstance(up_data.get("user"), dict):
             pts = up_data["user"].get("points")
@@ -1713,14 +1895,32 @@ def set_arcadia_points(
 
 
 @router.get("/archive")
-def get_arcadia_archive(
+async def get_arcadia_archive(
     characterId: str = Query(default=""),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """加载「档案」标签页：原生剧情编年史 + 私人道具 + 草稿 + 收藏 + 兑换权快照 + 狄隆流水。"""
-    ensure_arcadia_user_account(db, current_user)
-    bundle = load_arcadia_archive_bundle(db, current_user, character_id=characterId.strip())
+    """加载「档案」标签页：原生剧情编年史 + 私人道具 + 草稿 + 收藏 + 兑换权快照（含原插件服）+ 狄隆流水。"""
+    acc = ensure_arcadia_user_account(db, current_user)
+    ext_licenses: List[Dict[str, Any]] = []
+    if (acc.external_server_url or "").strip() and (acc.external_token or "").strip():
+        try:
+            lic_res = await proxy_external_arcadia_request(
+                base_url=acc.external_server_url,
+                path="/api/archive?kind=license&limit=100",
+                method="GET",
+                token=acc.external_token,
+            )
+            if lic_res.get("ok") and isinstance(lic_res.get("data"), dict):
+                ext_licenses = extract_upstream_license_items(lic_res["data"])
+        except Exception:
+            pass
+    bundle = load_arcadia_archive_bundle(
+        db,
+        current_user,
+        character_id=characterId.strip(),
+        external_licenses=ext_licenses,
+    )
     return {"ok": True, **bundle}
 
 

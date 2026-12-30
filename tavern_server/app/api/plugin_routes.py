@@ -111,7 +111,7 @@ from ..services.plugin_sandbox_extras import (
     resolve_sandbox_llm_target,
     sanitize_upstream_error_text,
 )
-from ..services.llm_client import resolve_llm_credentials, stream_llm_completion
+from ..services.llm_client import format_llm_user_error, resolve_llm_credentials, stream_llm_completion
 from ..services.wallet_holds import release_hold, reserve
 from ..workers.generation_hub import OfficialModelSnapshot, generation_hub
 
@@ -319,29 +319,9 @@ def _strip_thinking_tags(raw: str) -> str:
     return cleaned.strip() if cleaned.strip() else text.strip()
 
 
-def _format_sandbox_llm_error(exc: Exception) -> str:
-    """将上游超时、HTTP 状态码 JSON 错误或网络异常转换为脱敏且简洁可读的中文提示。"""
-    if isinstance(exc, (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException)):
-        return "请求超时（超过 120 秒），请稍后重试或减少单次提交的剧情长度"
-    if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
-        status = exc.response.status_code
-        detail = ""
-        try:
-            body = exc.response.json()
-            if isinstance(body, dict):
-                err = body.get("error")
-                if isinstance(err, dict):
-                    detail = str(err.get("message") or err.get("detail") or "").strip()
-                elif isinstance(err, str):
-                    detail = err.strip()
-                if not detail:
-                    detail = str(body.get("detail") or body.get("message") or "").strip()
-        except Exception:
-            detail = (exc.response.text or "").strip()
-        detail = sanitize_upstream_error_text(re.sub(r"\s+", " ", detail), fallback="")[:220]
-        return f"上游返回 HTTP {status}" + (f"：{detail}" if detail else "")
-    text = sanitize_upstream_error_text(str(exc), fallback=exc.__class__.__name__)
-    return text[:260] if text else exc.__class__.__name__
+def _format_sandbox_llm_error(exc: Exception, *, is_official: bool = False) -> str:
+    """将上游超时、HTTP 状态码 JSON 错误或网络异常转换为脱敏且简洁可读的中文提示（绝不泄露中转站 URL 或密钥）。"""
+    return format_llm_user_error(exc, is_official=is_official)[:260]
 
 
 def _resolve_sandbox_main_connection(
@@ -8921,7 +8901,7 @@ async def sandbox_generate_raw(
                 else:
                     raise
         except Exception as exc:
-            err_text = _format_sandbox_llm_error(exc)
+            err_text = _format_sandbox_llm_error(exc, is_official=(model_snapshot is not None))
 
             def _log_err() -> None:
                 with SessionLocal() as log_db:
@@ -9227,7 +9207,7 @@ async def sandbox_openai_chat_completions(
                 yield f"data: {json.dumps(end_frame, ensure_ascii=False)}\n\n"
                 yield "data: [DONE]\n\n"
             except Exception as exc:
-                err_frame = {"error": {"message": _format_sandbox_llm_error(exc)}}
+                err_frame = {"error": {"message": _format_sandbox_llm_error(exc, is_official=(model_snapshot is not None))}}
                 yield f"data: {json.dumps(err_frame, ensure_ascii=False)}\n\n"
                 yield "data: [DONE]\n\n"
             finally:
@@ -9273,7 +9253,7 @@ async def sandbox_openai_chat_completions(
                 else:
                     raise
         except Exception as exc:
-            err_text = _format_sandbox_llm_error(exc)
+            err_text = _format_sandbox_llm_error(exc, is_official=(model_snapshot is not None))
             raise HTTPException(status_code=502, detail=f"酒馆第二模型连接调用失败：{err_text[:280]}")
 
         raw_text = "".join(chunks)
