@@ -174,6 +174,7 @@ class ArcadiaAiEditRequest(BaseModel):
     mode: str = Field(default="instruction")  # sync_from_chat | instruction
     instruction: str = Field(default="", max_length=2000)
     model: str = Field(default="", max_length=120)
+    protagonistName: str = Field(default="", max_length=64)
 
 
 class ArcadiaExternalServerConfigRequest(BaseModel):
@@ -685,6 +686,105 @@ async def list_arcadia_workshop(
             )
             for r in page_rows
         ],
+    }
+
+
+@router.get("/workshop/{entry_id}")
+async def get_arcadia_workshop_item_detail(
+    entry_id: str,
+    source: str = Query(default="auto"),  # auto | external | local
+    scope: str = Query(default="workshop"),  # workshop | default_item
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """获取兑换中心单个商品的完整详情（兼容墨屿本地服与原插件联机服 v1/v2；上游无单条详情端点时优雅回退列表快照）。"""
+    ensure_default_workshop_seeded(db)
+    acc = ensure_arcadia_user_account(db, current_user)
+    use_external = (
+        source == "external"
+        or (source == "auto" and bool((acc.external_server_url or "").strip()))
+    )
+    if use_external and (acc.external_server_url or "").strip():
+        ext_base = (acc.external_server_url or "").strip().rstrip("/")
+        ext_tok = (acc.external_token or "").strip()
+        ext_user = (acc.external_username or "").strip()
+        owned_ids = load_external_collected_ids(
+            db,
+            current_user.id,
+            server_url=ext_base,
+            external_username=ext_user,
+        )
+        safe_id = quote(entry_id.strip(), safe="")
+        candidate_paths = (
+            [f"/api/default-items/{safe_id}", f"/api/worldbook/workshop/{safe_id}"]
+            if scope == "default_item"
+            else [f"/api/worldbook/workshop/{safe_id}", f"/api/default-items/{safe_id}"]
+        )
+        for path in candidate_paths:
+            try:
+                res = await proxy_external_arcadia_request(
+                    base_url=ext_base,
+                    path=path,
+                    method="GET",
+                    token=ext_tok,
+                )
+            except Exception:
+                continue
+            if not res.get("ok"):
+                continue
+            raw_data = res.get("data")
+            raw_row: Optional[Dict[str, Any]] = None
+            if isinstance(raw_data, dict):
+                if isinstance(raw_data.get("item"), dict):
+                    raw_row = raw_data["item"]
+                elif isinstance(raw_data.get("entry"), dict):
+                    raw_row = raw_data["entry"]
+                elif isinstance(raw_data.get("data"), dict):
+                    raw_row = raw_data["data"]
+                elif raw_data.get("id") or raw_data.get("name") or raw_data.get("content"):
+                    raw_row = raw_data
+            if raw_row is None:
+                continue
+            row_scope = "default_item" if path.startswith("/api/default-items/") else "workshop"
+            if not raw_row.get("id"):
+                raw_row = {**raw_row, "id": entry_id}
+            norm_list = normalize_upstream_workshop_items(
+                {"items": [raw_row]},
+                scope=row_scope,
+                current_username=ext_user,
+                owned_ids=owned_ids,
+            )
+            if norm_list:
+                return {
+                    "ok": True,
+                    "source": "external",
+                    "item": norm_list[0],
+                }
+        # 部分 v1/旧版原插件服未暴露单条 GET 详情接口，优雅告知前端使用列表内已解析的完整内容
+        return {
+            "ok": True,
+            "source": "external",
+            "fallbackToSnapshot": True,
+            "item": None,
+        }
+
+    row = db.get(ArcadiaWorkshopEntry, entry_id)
+    if row is None or row.status != "published":
+        raise HTTPException(status_code=404, detail="兑换中心商品不存在或已下架")
+    inter = db.scalar(
+        select(ArcadiaWorkshopInteraction).where(
+            ArcadiaWorkshopInteraction.user_id == current_user.id,
+            ArcadiaWorkshopInteraction.entry_id == row.id,
+        )
+    )
+    return {
+        "ok": True,
+        "source": "local",
+        "item": serialize_workshop_entry(
+            row,
+            interaction=inter,
+            current_user_id=current_user.id,
+        ),
     }
 
 
@@ -2007,6 +2107,7 @@ async def arcadia_ai_edit_route(
             mode=req.mode,
             instruction=req.instruction,
             requested_model=req.model,
+            protagonist_name=req.protagonistName,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))

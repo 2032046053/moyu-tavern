@@ -6,49 +6,241 @@ from typing import Any, AsyncGenerator, Dict, List, Optional
 from urllib.parse import urlparse
 import httpx
 from . import chatgpt_plan, gemini_plan
-from .native_llm import merge_token_usage, native_request, native_chunk, token_count
+from .native_llm import (
+    UpstreamStreamError,
+    extract_error_payload_fields,
+    merge_token_usage,
+    native_chunk,
+    native_request,
+    token_count,
+)
 from ..core.config import get_settings
 from ..engine.model_context import estimate_messages_tokens, estimate_text_tokens
 from ..engine.preset_engine import is_suspicious_system_prefill
 from ..models.entities import OfficialModel, User
 
 
-def _extract_http_error_detail(resp: Optional[httpx.Response]) -> str:
-    """安全提取上游 HTTP 异常响应体中的人类可读错误原因（绝不触发未读流异常）。"""
-    if resp is None:
+SAFETY_FINISH_REASONS = frozenset(
+    {
+        "content_filter",
+        "safety",
+        "prohibited_content",
+        "blocklist",
+        "recitation",
+        "spii",
+        "image_safety",
+    }
+)
+
+_SAFETY_ERROR_CODES = SAFETY_FINISH_REASONS | frozenset(
+    {
+        "content_policy_rejected",
+        "content_policy_violation",
+        "policy_violation",
+        "safety_block",
+    }
+)
+
+_BALANCE_QUOTA_ERR_KEYWORDS = (
+    "payment required",
+    "insufficient_quota",
+    "insufficient_balance",
+    "insufficient balance",
+    "credit balance",
+    "额度不足",
+    "余额不足",
+    "安全额度上限",
+)
+
+_CONTENT_POLICY_ERR_RE = re.compile(
+    r"prohibited_content|content_policy_rejected|content[_\s-]?policy|policy[_\s-]?violation"
+    r"|safety[_\s-]?(?:policy|filter|block|rating|reason)|safety\s+review|\(safety\)"
+    r"|blocked\s+(?:by|due\s+to)\s+(?:the\s+)?safety"
+    r"|finish_?reason\s*[:=]\s*(?:safety|prohibited_content|recitation|blocklist|spii|image_safety|content_filter)"
+    r"|ai\s+studio\s+rejected|the\s+prompt\s+could\s+not\s+be\s+submitted|prompt\s+contains\s+sensitive"
+    r"|block_?reason|blocklist|image_safety|content_filter|recitation|\bspii\b|sensitive\s+words|moderation"
+    r"|unsafe\s+content|violates?\s+(?:our\s+)?(?:usage\s+)?polic|gemini\s+prompt\s+blocked"
+    r"|内容安全|安全审核|安全策略|内容审核|内容政策|敏感内容|违规内容|未通过上游安全审核",
+    re.IGNORECASE,
+)
+
+_CONTEXT_LENGTH_ERR_RE = re.compile(
+    r"per_call_context_exceeded|context[_\s-]?length[_\s-]?exceeded|maximum\s+context|context\s+window"
+    r"|prompt\s+is\s+too\s+long|input\s+is\s+too\s+long|too\s+many\s+tokens|token\s+limit"
+    r"|exceeds?\s+(?:the\s+)?(?:maximum|per[- ]call)\s+(?:limit|length|context|tokens)"
+    r"|上下文(?:长度)?超(?:出|限)|按次模式上下文超限",
+    re.IGNORECASE,
+)
+
+_THINKING_PARAM_ERR_RE = re.compile(
+    r"reasoning_effort|thinking_budget|thinkingbudget|thinking_config|xhigh|unknown\s+parameter|unrecognized\s+request\s+argument|extra_forbidden",
+    re.IGNORECASE,
+)
+
+_URL_BODY_RE_PART = r"[A-Za-z0-9\-._~:/?#\[\]@!$&'*+=%]+"
+
+_BARE_DOMAIN_RE = re.compile(
+    r"(?<![A-Za-z0-9@._\-])(?:[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?\.)+"
+    r"(?:com|cn|net|org|io|cc|ai|co|dev|app|xyz|top|me|icu|gg|vip|pro|cloud|site|online|tech|shop|store|tv|info|biz|run|fun|live|uk|de|jp|sg|hk)"
+    r"(?![A-Za-z0-9_\-]|\.[A-Za-z0-9])"
+    r"(?::\d{2,5})?(?:/[A-Za-z0-9\-._~:/?#\[\]@!$&'*+=%]*)?",
+    re.IGNORECASE,
+)
+
+
+def _unwrap_nested_error_text(raw: str, *, allow_tip: bool = False) -> str:
+    """剥离中转站/上游二次嵌套甚至被截断的 JSON 错误外壳（含中文前缀与双层转义截断 JSON）。
+    当 allow_tip=False 时严禁把 strawberry_tip/tip 混入 message 字段，防止官方渠道脱敏边界被绕过。
+    """
+    text = str(raw or "").strip()
+    if not text:
         return ""
-    detail = ""
+    field_pattern = (
+        r'"(?:message|detail|tip|strawberry_tip)"\s*:\s*"((?:\\.|[^"\\])+)'
+        if allow_tip
+        else r'"(?:message|detail)"\s*:\s*"((?:\\.|[^"\\])+)'
+    )
+    for _ in range(4):
+        candidate = text
+        prefix = ""
+        if not candidate.startswith("{"):
+            brace = candidate.find("{")
+            if brace > 0:
+                lead = candidate[:brace].strip()
+                if lead.lower().startswith(("upstream http", "http ")):
+                    candidate = candidate[brace:]
+                elif any(tok in candidate[brace:] for tok in ('"error"', '"message"', '"detail"')):
+                    prefix = lead
+                    candidate = candidate[brace:]
+                else:
+                    break
+            else:
+                break
+        extracted = ""
+        try:
+            parsed = json.loads(candidate)
+            if isinstance(parsed, dict):
+                inner_msg, inner_tip, _, _ = extract_error_payload_fields(parsed)
+                extracted = (inner_msg or (inner_tip if allow_tip else "") or "").strip()
+        except Exception:
+            # 上游截断导致 JSON 不完整时，安全跨越转义引号 `\"` 提取内层纯文本
+            m = re.search(field_pattern, candidate)
+            if m:
+                extracted = (
+                    m.group(1)
+                    .replace('\\"', '"')
+                    .replace("\\\\", "\\")
+                    .replace("\\n", " ")
+                    .replace("\\r", " ")
+                    .rstrip("\\")
+                    .strip()
+                )
+        if not extracted or extracted == candidate:
+            break
+        if prefix:
+            sep = "" if prefix.endswith(("：", ":")) else "："
+            text = f"{prefix}{sep}{extracted}"
+        else:
+            text = extracted
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def is_content_policy_error_text(text: str, code: str = "") -> bool:
+    """识别上游内容安全审核/敏感词拦截（如 Google AI Studio prohibited_content / SAFETY / SPII / 422 拒答）。"""
+    norm_code = (code or "").strip().lower()
+    if norm_code in _SAFETY_ERROR_CODES:
+        return True
+    blob = f"{code or ''} {text or ''}".strip()
+    if not blob:
+        return False
+    return bool(_CONTENT_POLICY_ERR_RE.search(blob))
+
+
+def _is_context_length_error_text(text: str, code: str = "") -> bool:
+    """识别上下文长度超限错误（排除思考预算参数报错误判）。"""
+    blob = f"{code or ''} {text or ''}".strip()
+    if not blob:
+        return False
+    if _THINKING_PARAM_ERR_RE.search(blob):
+        return False
+    return bool(_CONTEXT_LENGTH_ERR_RE.search(blob))
+
+
+def _should_retry_without_thinking(code: int, err_msg: str, err_tip: str, err_code: str) -> bool:
+    """判断 400/422 异常是否适合降级移除 reasoning_effort / thinking_budget 重试。
+    对内容安全审核拦截（prohibited_content / safety）、上下文超限与余额/配额拒绝绝不盲目重试。
+    """
+    if code not in (400, 422):
+        return False
+    combined = f"{err_code} {err_msg} {err_tip}".strip()
+    if not combined:
+        return True
+    if is_content_policy_error_text(combined, err_code):
+        return False
+    if _is_context_length_error_text(combined, err_code):
+        return False
+    low = combined.lower()
+    if any(k in low for k in _BALANCE_QUOTA_ERR_KEYWORDS):
+        return False
+    return True
+
+
+def _extract_http_error_parts(resp: Optional[httpx.Response]) -> tuple[str, str, str]:
+    """安全提取上游 HTTP 异常响应体中的 (message, tip, code) 三元组（绝不触发未读流异常）。"""
+    if resp is None:
+        return "", "", ""
+    msg = ""
+    tip = ""
+    code = ""
     try:
         body = resp.json()
         if isinstance(body, dict):
-            err = body.get("error")
-            if isinstance(err, dict):
-                detail = str(err.get("message") or err.get("detail") or err.get("code") or "").strip()
-            elif isinstance(err, str):
-                detail = err.strip()
-            if not detail:
-                detail = str(body.get("detail") or body.get("message") or body.get("msg") or "").strip()
+            msg, tip, code, _ = extract_error_payload_fields(body)
     except Exception:
         try:
-            detail = (resp.text or "").strip()
+            raw_text = (resp.text or "").strip()
         except Exception:
-            detail = ""
+            raw_text = ""
+        msg = raw_text
+        # 若响应体是被截断的非合法 JSON，单独尝试提取其中的 strawberry_tip / tip，但严禁污染 msg
+        if raw_text.startswith("{"):
+            m_tip = re.search(r'"(?:strawberry_tip|tip)"\s*:\s*"((?:\\.|[^"\\])+)', raw_text)
+            if m_tip:
+                tip = (
+                    m_tip.group(1)
+                    .replace('\\"', '"')
+                    .replace("\\\\", "\\")
+                    .replace("\\n", " ")
+                    .rstrip("\\")
+                    .strip()
+                )
+    msg = _unwrap_nested_error_text(msg, allow_tip=False)[:360]
+    tip = _unwrap_nested_error_text(tip, allow_tip=True)[:360]
+    code = re.sub(r"\s+", " ", str(code or "")).strip()[:80]
+    return msg, tip, code
+
+
+def _extract_http_error_detail(resp: Optional[httpx.Response]) -> str:
+    """安全提取上游 HTTP 异常响应体中的人类可读错误原因（绝不触发未读流异常）。"""
+    msg, tip, code = _extract_http_error_parts(resp)
+    detail = msg or tip or code
     detail = re.sub(r"\s+", " ", detail).strip()
     return detail[:280]
 
 
 def _scrub_sensitive_error_fragments(raw: Any, *, max_len: int = 220) -> str:
-    """彻底剥离异常文本中的上游中转站 URL、API 密钥、Bearer 令牌与英文 MDN 链接。"""
+    """彻底剥离异常文本中的上游中转站 URL、裸域名、API 密钥、Bearer 令牌与英文 MDN 链接。"""
     text = str(raw or "").strip()
     if not text:
         return ""
-    text = re.sub(r"For more information check:\s*https?://\S+", "", text, flags=re.IGNORECASE)
-    text = re.sub(r"\s*for url\s+['\"]?https?://[^\s'\"]+['\"]?", "", text, flags=re.IGNORECASE)
+    text = re.sub(rf"For more information check:\s*https?://{_URL_BODY_RE_PART}", "", text, flags=re.IGNORECASE)
+    text = re.sub(rf"\s*for url\s+['\"]?https?://{_URL_BODY_RE_PART}['\"]?", "", text, flags=re.IGNORECASE)
     text = re.sub(r"Bearer\s+[A-Za-z0-9._\-+=/:]+", "Bearer ***", text, flags=re.IGNORECASE)
-    text = re.sub(r"\bsk-[A-Za-z0-9_\-]{8,}\b", "sk-***", text)
-    text = re.sub(r"\bAIza[A-Za-z0-9_\-]{12,}\b", "AIza***", text)
-    text = re.sub(r"([?&](?:api_?key|key|token|access_token)=)[^&\s'\"]+", r"\1***", text, flags=re.IGNORECASE)
-    text = re.sub(r"https?://[^\s'\"<>]+", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"(?<![A-Za-z0-9_\-])sk-[A-Za-z0-9_\-]{8,}(?![A-Za-z0-9_\-])", "sk-***", text)
+    text = re.sub(r"(?<![A-Za-z0-9_\-])AIza[A-Za-z0-9_\-]{12,}(?![A-Za-z0-9_\-])", "AIza***", text)
+    text = re.sub(r"([?&](?:api_?key|key|token|access_token)=)[^&\s'\"<>]+", r"\1***", text, flags=re.IGNORECASE)
+    text = re.sub(rf"https?://{_URL_BODY_RE_PART}", "", text, flags=re.IGNORECASE)
+    text = _BARE_DOMAIN_RE.sub("", text)
     text = re.sub(r"\s+", " ", text).strip(" ;:,.-")
     return text[:max_len]
 
@@ -59,7 +251,9 @@ def extract_llm_http_status_code(exc: Exception) -> int:
             return int(exc.response.status_code or 0)
         except Exception:
             return 0
-    m = re.search(r"\b(400|401|402|403|404|408|413|422|429|500|502|503|504|520|522|524|529)\b", str(exc or ""))
+    if isinstance(exc, UpstreamStreamError) and exc.status_code:
+        return int(exc.status_code)
+    m = re.search(r"\b(400|401|402|403|404|408|413|422|429|451|500|502|503|504|520|522|524|529)\b", str(exc or ""))
     return int(m.group(1)) if m else 0
 
 
@@ -73,11 +267,28 @@ def format_llm_admin_error(exc: Exception) -> str:
             host = (urlparse(req_url).hostname or "").strip()
         except Exception:
             host = ""
-        detail = _scrub_sensitive_error_fragments(_extract_http_error_detail(exc.response), max_len=240)
+        err_msg, err_tip, err_code = _extract_http_error_parts(exc.response)
+        joined = err_msg
+        if err_tip and err_tip not in joined:
+            joined = f"{joined} | {err_tip}" if joined else err_tip
+        if not joined:
+            joined = err_code
+        detail = _scrub_sensitive_error_fragments(joined, max_len=260)
         prefix = f"HTTP {code}" + (f" [{host}]" if host else "")
+        return f"{prefix}: {detail}" if detail else prefix
+    if isinstance(exc, UpstreamStreamError):
+        joined = exc.error_message
+        if exc.tip and exc.tip not in joined:
+            joined = f"{joined} | {exc.tip}" if joined else exc.tip
+        detail = _scrub_sensitive_error_fragments(joined or exc.code, max_len=260)
+        prefix = f"HTTP {exc.status_code}" if exc.status_code else "StreamError"
         return f"{prefix}: {detail}" if detail else prefix
     safe = _scrub_sensitive_error_fragments(exc, max_len=260)
     return safe or exc.__class__.__name__
+
+
+def _has_cjk(text: str) -> bool:
+    return bool(re.search(r"[\u4e00-\u9fff]", text or ""))
 
 
 def format_llm_user_error(
@@ -93,26 +304,37 @@ def format_llm_user_error(
         return "模型通道连接临时中断，本次未扣费，请稍后点击重新生成。"
 
     code = extract_llm_http_status_code(exc)
-    raw_detail = (
-        _extract_http_error_detail(exc.response)
-        if isinstance(exc, httpx.HTTPStatusError)
-        else str(exc or "")
-    )
-    low_detail = raw_detail.lower()
+    raw_msg = ""
+    raw_tip = ""
+    raw_code = ""
+    if isinstance(exc, httpx.HTTPStatusError):
+        raw_msg, raw_tip, raw_code = _extract_http_error_parts(exc.response)
+    elif isinstance(exc, UpstreamStreamError):
+        raw_msg = _unwrap_nested_error_text(exc.error_message, allow_tip=False)
+        raw_tip = _unwrap_nested_error_text(exc.tip, allow_tip=True)
+        raw_code = exc.code
+    else:
+        raw_msg = _unwrap_nested_error_text(str(exc or ""), allow_tip=False)
+
+    combined_raw = " ".join(part for part in (raw_code, raw_msg, raw_tip) if part).strip()
+    low_detail = combined_raw.lower()
+    safe_tip = _scrub_sensitive_error_fragments(raw_tip, max_len=180)
+    safe_msg = _scrub_sensitive_error_fragments(raw_msg, max_len=150)
     model_hint = f"「{model_label.strip()}」" if (model_label or "").strip() else ""
 
-    if code == 402 or any(
-        k in low_detail
-        for k in ("payment required", "insufficient_quota", "insufficient balance", "credit balance", "额度不足", "余额不足")
-    ):
+    if code == 402 or any(k in low_detail for k in _BALANCE_QUOTA_ERR_KEYWORDS):
         if is_official:
             return (
                 f"官方模型{model_hint}上游通道额度暂时告急（HTTP 402），本次请求未扣费。"
                 "请先临时切换其他官方模型，或联系管理员补充该通道额度。"
             )
+        if safe_tip:
+            return f"你配置的自定义模型接口返回 402：{safe_tip}"
+        if safe_msg and _has_cjk(safe_msg) and "sk-***" not in safe_msg:
+            return f"你配置的自定义模型接口返回 402：{safe_msg}"
         return (
-            "你配置的自定义模型接口返回 402（上游余额不足或需充值），"
-            "请检查对应 API 服务商账户余额，或切换其他模型接口。"
+            "你配置的自定义模型接口返回 402（余额不足、单密钥安全额度已满，或当前长上下文预扣超过可用余额），"
+            "请检查对应 API 服务商余额与单密钥额度上限，或在「记忆库」压缩上下文后重试。"
         )
 
     if code in (401, 403):
@@ -121,6 +343,8 @@ def format_llm_user_error(
                 f"官方模型{model_hint}上游鉴权暂时异常（HTTP {code}），本次请求未扣费。"
                 "请先切换其他官方模型，或通知管理员检查渠道配置。"
             )
+        if safe_tip:
+            return f"自定义模型接口鉴权或权限异常（HTTP {code}）：{safe_tip}"
         return (
             f"自定义模型接口鉴权失败或无权限调用该模型（HTTP {code}），"
             "请检查「模型与语音」中的 API Key 与模型名设置。"
@@ -132,13 +356,41 @@ def format_llm_user_error(
                 f"官方模型{model_hint}当前高峰期触发限流（HTTP {code or 429}），本次未扣费。"
                 "请稍等几秒后点击重新生成，或临时切换其他官方模型。"
             )
+        if safe_tip:
+            return f"自定义模型接口触发频率或并发限制（HTTP {code or 429}）：{safe_tip}"
         return f"自定义模型接口触发频率限制或并发上限（HTTP {code or 429}），请稍后重试。"
 
+    # 优先识别内容安全审核拦截（涵盖 Google AI Studio 422 prohibited_content / 451 / SSE 安全中断），
+    # 避免误导为“模型请求参数不被当前通道支持”！
+    if code == 451 or is_content_policy_error_text(combined_raw, raw_code):
+        code_tag = f"（HTTP {code}）" if code else ""
+        if is_official:
+            return (
+                f"本次对话内容触发了官方模型{model_hint}上游内容安全审核拦截{code_tag}，本次未扣费。"
+                "建议微调敏感表述、在「记忆库」压缩旧楼层上下文，或临时切换其他官方模型重试。"
+            )
+        detail_hint = (safe_tip or safe_msg).rstrip("。.!！~～")
+        if detail_hint:
+            return (
+                f"本次对话内容触发了上游模型内容安全审核拦截{code_tag}：{detail_hint}。"
+                "可微调敏感表述、在「记忆库」压缩旧楼层减少敏感设定召回，或在服务商切换其他非受限通道/模型重试。"
+            )
+        return (
+            f"本次对话内容触发了上游模型内容安全审核拦截{code_tag}，"
+            "可微调敏感表述、在「记忆库」压缩旧楼层上下文，或在服务商切换其他通道/模型重试。"
+        )
+
     if code in (400, 413, 422):
-        if any(k in low_detail for k in ("context", "token", "too long", "maximum", "length", "上下文")):
-            return f"当前对话上下文超出模型单次长度上限（HTTP {code}），请适当缩小上下文窗口或开启记忆压缩后重试。"
-        safe_detail = _scrub_sensitive_error_fragments(raw_detail, max_len=140)
-        return f"模型请求参数不被当前通道支持（HTTP {code}）" + (f"：{safe_detail}" if safe_detail else "，请检查模型参数或切换模型。")
+        if _is_context_length_error_text(combined_raw, raw_code) or any(
+            k in low_detail for k in ("context", "too long", "上下文")
+        ):
+            if not is_official and safe_tip:
+                return f"当前对话上下文超出模型单次长度上限（HTTP {code}）：{safe_tip}"
+            return f"当前对话上下文超出模型单次长度上限（HTTP {code}），请适当缩小上下文窗口或在「记忆库」一键压缩上下文后重试。"
+        if is_official:
+            return f"官方模型{model_hint}当前请求参数暂不被该通道支持（HTTP {code}），本次未扣费，请调整思考档位/采样参数或切换其他官方模型。"
+        detail_hint = safe_tip or safe_msg
+        return f"模型请求参数不被当前通道支持（HTTP {code}）" + (f"：{detail_hint}" if detail_hint else "，请检查模型参数或切换模型。")
 
     if code == 404:
         if is_official:
@@ -146,9 +398,14 @@ def format_llm_user_error(
         return "自定义接口返回 404（模型名不存在或接口地址缺少 /v1），请检查「模型与语音」配置。"
 
     if code >= 500:
+        if not is_official and safe_tip:
+            return f"自定义模型接口上游服务临时异常（HTTP {code}）：{safe_tip}"
         return f"模型上游服务临时波动（HTTP {code}），本次未扣费，请稍后点击重新生成或切换其他模型。"
 
-    safe = _scrub_sensitive_error_fragments(exc, max_len=180)
+    if is_official and isinstance(exc, (httpx.HTTPError, UpstreamStreamError)):
+        code_tag = f"（HTTP {code}）" if code else ""
+        return f"官方模型{model_hint}上游服务暂时不可用{code_tag}，本次未扣费，请稍后点击重新生成或切换其他官方模型。"
+    safe = (safe_tip if not is_official else "") or safe_msg or _scrub_sensitive_error_fragments(exc, max_len=180)
     return safe or "上游模型服务暂时不可用，请稍后点击重新生成。"
 
 # 模块级上游大模型长连接池（按事件循环隔离，避免高并发反复 TCP/TLS 握手）
@@ -497,7 +754,13 @@ async def stream_llm_completion(
                 if not isinstance(body_obj, dict):
                     raise RuntimeError("上游模型非流式响应格式无效")
                 if body_obj.get("error") is not None:
-                    raise RuntimeError("上游模型非流式请求失败")
+                    err_msg, err_tip, err_code, err_status = extract_error_payload_fields(body_obj)
+                    raise UpstreamStreamError(
+                        err_msg or "上游模型非流式请求失败",
+                        tip=err_tip,
+                        code=err_code,
+                        status_code=err_status,
+                    )
                 _extract_usage_from_chunk(body_obj, counters)
                 choices = body_obj.get("choices") or []
                 if choices and isinstance(choices[0], dict):
@@ -548,11 +811,27 @@ async def stream_llm_completion(
                     if not isinstance(chunk_obj, dict):
                         continue
                     choices = chunk_obj.get("choices") or []
-                    if chunk_obj.get("error") is not None or any(
-                        str(choice.get("finish_reason")).strip().lower() == "error"
-                        for choice in (chunk_obj, *choices) if isinstance(choice, dict)
-                    ):
-                        raise RuntimeError("上游模型流式请求失败")
+                    err_choice = next(
+                        (
+                            choice
+                            for choice in choices
+                            if isinstance(choice, dict)
+                            and (
+                                choice.get("error") is not None
+                                or str(choice.get("finish_reason")).strip().lower() == "error"
+                            )
+                        ),
+                        None,
+                    )
+                    if chunk_obj.get("error") is not None or err_choice is not None:
+                        err_src = chunk_obj if chunk_obj.get("error") is not None else err_choice
+                        err_msg, err_tip, err_code, err_status = extract_error_payload_fields(err_src)
+                        raise UpstreamStreamError(
+                            err_msg or "上游模型流式请求失败",
+                            tip=err_tip,
+                            code=err_code,
+                            status_code=err_status,
+                        )
                     _extract_usage_from_chunk(chunk_obj, counters)
                     if not choices or not isinstance(choices[0], dict):
                         continue
@@ -584,15 +863,17 @@ async def stream_llm_completion(
             return
         except httpx.HTTPStatusError as exc:
             # 兼容不支持 xhigh / reasoning_effort / thinking_budget 的上游模型或中转站：零输出前平滑降级重试
+            # 严禁对内容安全审核拦截（422 prohibited_content / safety）、上下文超限或额度不足盲目重发！
             code = exc.response.status_code if exc.response is not None else 0
+            err_msg, err_tip, err_code = _extract_http_error_parts(exc.response)
             has_thinking_fields = (
                 "reasoning_effort" in payload or "thinking_budget" in payload
             )
             if (
                 not emitted_any
                 and not native
-                and code in (400, 422)
                 and has_thinking_fields
+                and _should_retry_without_thinking(code, err_msg, err_tip, err_code)
                 and thinking_fallback_step < 2
                 and attempt < max_connect_attempts - 1
             ):

@@ -1958,6 +1958,7 @@ class ArcadiaWorkshopItem {
     this.redeemPrice = 0,
     this.worldName = '阿卡狄亚',
     this.summary = '',
+    this.rawContent = '',
     this.likesCount = 0,
     this.dislikesCount = 0,
     this.downloadsCount = 0,
@@ -1983,6 +1984,7 @@ class ArcadiaWorkshopItem {
   final int redeemPrice;
   final String worldName;
   final String summary;
+  final String rawContent;
   final int likesCount;
   final int dislikesCount;
   final int downloadsCount;
@@ -1993,7 +1995,68 @@ class ArcadiaWorkshopItem {
   final String updatedAt;
   final Map<String, dynamic> package;
 
+  Map<String, dynamic> get _pkgItem => package['item'] is Map
+      ? Map<String, dynamic>.from(package['item'] as Map)
+      : const <String, dynamic>{};
+
+  Map<String, dynamic> get _pkgDisplay => package['display'] is Map
+      ? Map<String, dynamic>.from(package['display'] as Map)
+      : const <String, dynamic>{};
+
+  Map<String, dynamic> get _pkgLore => package['lore'] is Map
+      ? Map<String, dynamic>.from(package['lore'] as Map)
+      : const <String, dynamic>{};
+
+  /// 完整可读描述（优先取 package.display.description，其次 summary / rawContent）
+  String get detailDescription {
+    final desc = (_pkgDisplay['description'] ?? '').toString().trim();
+    if (desc.isNotEmpty) return desc;
+    final dispSum = (_pkgDisplay['summary'] ?? '').toString().trim();
+    if (dispSum.isNotEmpty) return dispSum;
+    if (summary.trim().isNotEmpty) return summary.trim();
+    return displayRawContent;
+  }
+
+  /// 核心效果清单
+  List<String> get effectLines {
+    final raw = _pkgItem['effect'] ?? _pkgItem['effects'];
+    if (raw is List) {
+      return raw
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+    }
+    if (raw is String && raw.trim().isNotEmpty) {
+      return raw
+          .split('\n')
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+    }
+    return const <String>[];
+  }
+
+  String get mechanismUsage =>
+      (_pkgLore['mechanism_usage'] ?? _pkgLore['usage'] ?? '').toString().trim();
+
+  String get originText => (_pkgLore['origin'] ?? '').toString().trim();
+
+  String get roleplayScenarios =>
+      (_pkgLore['roleplay_scenarios'] ?? '').toString().trim();
+
+  String get triggerKeywords =>
+      (_pkgLore['trigger_keywords'] ?? '').toString().trim();
+
+  String get displayRawContent {
+    if (rawContent.trim().isNotEmpty) return rawContent.trim();
+    final loreRaw = (_pkgLore['raw_content'] ?? '').toString().trim();
+    return loreRaw;
+  }
+
   ArcadiaWorkshopItem copyWith({
+    String? summary,
+    String? rawContent,
+    Map<String, dynamic>? package,
     int? likesCount,
     int? dislikesCount,
     int? downloadsCount,
@@ -2016,7 +2079,8 @@ class ArcadiaWorkshopItem {
         pointPrice: pointPrice,
         redeemPrice: redeemPrice,
         worldName: worldName,
-        summary: summary,
+        summary: summary ?? this.summary,
+        rawContent: rawContent ?? this.rawContent,
         likesCount: likesCount ?? this.likesCount,
         dislikesCount: dislikesCount ?? this.dislikesCount,
         downloadsCount: downloadsCount ?? this.downloadsCount,
@@ -2025,7 +2089,7 @@ class ArcadiaWorkshopItem {
         owned: owned ?? this.owned,
         favorite: favorite ?? this.favorite,
         updatedAt: updatedAt,
-        package: package,
+        package: package ?? this.package,
       );
 
   factory ArcadiaWorkshopItem.fromJson(Map<String, dynamic> j) =>
@@ -2046,6 +2110,7 @@ class ArcadiaWorkshopItem {
         redeemPrice: (j['redeemPrice'] as num?)?.toInt() ?? 0,
         worldName: (j['worldName'] ?? '阿卡狄亚').toString(),
         summary: (j['summary'] ?? '').toString(),
+        rawContent: (j['rawContent'] ?? j['content'] ?? '').toString(),
         likesCount: (j['likesCount'] as num?)?.toInt() ?? 0,
         dislikesCount: (j['dislikesCount'] as num?)?.toInt() ?? 0,
         downloadsCount: (j['downloadsCount'] as num?)?.toInt() ?? 0,
@@ -2071,6 +2136,7 @@ class ArcadiaWorkshopItem {
         'redeemPrice': redeemPrice,
         'worldName': worldName,
         'summary': summary,
+        'rawContent': rawContent,
         'updatedAt': updatedAt,
         'package': package,
       };

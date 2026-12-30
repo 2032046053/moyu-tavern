@@ -46,15 +46,21 @@ from ..models.entities import (
     UserWorldbookDownload,
     WorldbookPackage,
 )
+from ..engine.memory_vault import is_placeholder_user_name
 from ..services.arcadia_hydration import (
+    _canonical_person_key,
+    _looks_incomplete_or_broken_text,
+    _looks_like_non_person_concept_or_object,
     apply_quest_reward_effects_to_state,
     clean_card_generator_noise,
     hydrate_arcadia_state_from_database,
     infer_quest_from_task_hall,
     is_non_person_card,
+    is_plausible_person_name,
     normalize_character_record,
     normalize_quest_record,
     normalize_world_record,
+    resolve_protagonist_name,
 )
 from ..services.llm_client import format_llm_user_error, stream_llm_completion
 from ..services.plugin_sandbox_extras import (
@@ -944,15 +950,15 @@ def normalize_arcadia_session_state(raw: Any, char: Optional[Character], user: U
     out["injectToPrompt"] = bool(raw.get("injectToPrompt", True))
     out["injectResidentEntries"] = bool(raw.get("injectResidentEntries", True))
     out["currencyUnit"] = str(raw.get("currencyUnit") or "加隆").strip()[:16] or "加隆"
-    out["notes"] = str(raw.get("notes") or "")[:4000]
+    out["notes"] = str(raw.get("notes") or "")[:8000]
 
     if isinstance(raw.get("characters"), list) and raw["characters"]:
         norm_chars: List[Dict[str, Any]] = []
-        for idx, ch in enumerate(raw["characters"][:40]):
+        for idx, ch in enumerate(raw["characters"][:120]):
             if not isinstance(ch, dict):
                 continue
             norm_items: List[Dict[str, Any]] = []
-            for j, it in enumerate((ch.get("items") or [])[:120]):
+            for j, it in enumerate((ch.get("items") or [])[:200]):
                 if not isinstance(it, dict):
                     continue
                 iname = str(it.get("name") or "").strip()[:80]
@@ -1008,7 +1014,7 @@ def normalize_arcadia_session_state(raw: Any, char: Optional[Character], user: U
 
     if isinstance(raw.get("quests"), list):
         norm_quests: List[Dict[str, Any]] = []
-        for q in raw["quests"][:60]:
+        for q in raw["quests"][:120]:
             if not isinstance(q, dict):
                 continue
             nq = normalize_quest_record(q)
@@ -1194,9 +1200,12 @@ def serialize_workshop_entry(
             pkg = {}
     except Exception:
         pkg = {}
+    lore_blk = pkg.get("lore") if isinstance(pkg.get("lore"), dict) else {}
+    raw_content = str(lore_blk.get("raw_content") or "").strip()[:16000]
     return {
         "id": entry.id,
         "scope": entry.entry_scope,
+        "source": "local",
         "authorUserId": entry.author_user_id or "",
         "authorName": entry.author_name or "阿卡狄亚工坊",
         "isMine": bool(current_user_id and entry.author_user_id == current_user_id),
@@ -1209,6 +1218,7 @@ def serialize_workshop_entry(
         "redeemPrice": int(entry.redeem_price or 0),
         "worldName": entry.world_name or "阿卡狄亚",
         "summary": entry.summary or "",
+        "rawContent": raw_content,
         "package": pkg,
         "likesCount": int(entry.likes_count or 0),
         "dislikesCount": int(entry.dislikes_count or 0),
@@ -1364,7 +1374,597 @@ def export_arcadia_item_to_worldbook(
         }
 
 
-# ─────────────────────── 4. AI 编辑引擎（直连酒馆已有模型） ───────────────────────
+# ─────────────────────── 4. AI 编辑引擎（直连酒馆已有模型 · 唯一主角铁律 + 无损增量合并） ───────────────────────
+
+_GENERIC_CHAR_PLACEHOLDER_RE = re.compile(
+    r"^(?:角色\s*\d+|人物\s*\d+|npc\s*\d*|char(?:acter)?[_\s]*\d+|主角|玩家|本人|旅人|旅者|未知|未命名|未设定|无名|测试角色)$",
+    re.IGNORECASE,
+)
+
+_EMPTY_OR_UNKNOWN_VALS = {"", "未知", "未设定", "未记录", "无", "暂无", "none", "null", "n/a", "unknown"}
+
+
+def _is_generic_placeholder_char_name(name: Any) -> bool:
+    s = str(name or "").strip()
+    if not s:
+        return True
+    if _GENERIC_CHAR_PLACEHOLDER_RE.fullmatch(s):
+        return True
+    if is_placeholder_user_name(s):
+        return True
+    return False
+
+
+def _extract_explicit_protagonist_from_instruction(instruction: str) -> str:
+    """从玩家在 AI 编辑输入框中写下的备注/指令里精确提取显式指定的主角名。
+    支持：
+    - 小糖是主角 / 小糖才是主角 / 小糖为主角
+    - 主角是小糖 / 唯一主角是小糖 / 主角叫小糖 / 主角：小糖 / 主角=小糖
+    - 把小糖设为主角 / 将「小糖」指定为主角 / 指定小糖为主角
+    - 玩家是小糖 / 玩家角色是小糖 / 我扮演小糖
+    """
+    text = str(instruction or "").strip()
+    if not text:
+        return ""
+    patterns = (
+        r"(?:把|将|指定|设置|设定|锁定|锚定)\s*[「『“\"‘']?([^\s，,。！？!?;；：:「」『』“”\"'()（）]{1,18}?)[」』”\"’']?\s*(?:设为|作为|定为|指定为|改回|改为|当成|当做)\s*(?:唯一)?主角",
+        r"[【\[]?(?:唯一)?(?:主角|玩家角色|玩家扮演(?:的角色)?|玩家名)[】\]]?\s*(?:是|为|叫|名叫|就是|应为|必须是|固定为|锁定为|[：:=])\s*[「『“\"‘']?([^\s，,。！？!?;；：:「」『』“”\"'()（）]{1,18})[」』”\"’']?",
+        r"【(?:唯一)?主角】\s*[「『“\"‘']?([^\s，,。！？!?;；：:「」『』“”\"'()（）]{1,18})[」』”\"’']?",
+        r"(?:^|[，,。！？!?;；：:\s])[「『“\"‘']?([^\s，,。！？!?;；：:「」『』“”\"'()（）]{1,16}?)[」』”\"’']?\s*(?:才是|就是|是|为)\s*(?:唯一)?(?:主角|玩家角色)",
+        r"(?:^|[，,。！？!?;；：:\s])[「『“\"‘']?([^\s，,。！？!?;；：:「」『』“”\"'()（）]{1,16}?)[」』”\"’']?\s*[（(](?:唯一)?主角[）)]",
+        r"(?:我扮演|玩家是|本人是)\s*[「『“\"‘']?([^\s，,。！？!?;；：:「」『』“”\"'()（）]{1,16})[」』”\"’']?",
+    )
+    bad_tokens = {"谁", "他", "她", "它", "我", "你", "别人", "其他人", "其他角色", "角色", "人物", "主角", "玩家", "不是", "并非", "别把", "不要"}
+    for pat in patterns:
+        m = re.search(pat, text, re.IGNORECASE)
+        if not m:
+            continue
+        cand = clean_card_generator_noise(m.group(1)).strip("「」『』“”\"'()（）[]【】")
+        # 剥离句首常见副词（如 "备注小糖" / "其实小糖" / "只有小糖"）
+        cand = re.sub(r"^(?:备注|注意|说明|其实|只有|真正|应该|必须|请让|让|记住|这里|本局|当前)", "", cand).strip()
+        if (
+            cand
+            and 1 <= len(cand) <= 20
+            and cand not in bad_tokens
+            and not _is_generic_placeholder_char_name(cand)
+            and not any(w in cand for w in ("不是", "并非", "不要", "禁止", "不能"))
+        ):
+            return cand
+    return ""
+
+
+def _build_ai_edit_state_digest(
+    state: Dict[str, Any],
+    *,
+    anchored_protag_id: str,
+    anchored_protag_name: str,
+    identity_profiles: Dict[str, Any],
+) -> str:
+    """构建永不截断破 JSON 的结构化紧凑状态摘要喂给 AI，让 AI 清楚看到全部角色/背包/锚定主角而不超上下文。"""
+    world = state.get("world") if isinstance(state.get("world"), dict) else {}
+    chars = state.get("characters") if isinstance(state.get("characters"), list) else []
+    quests = state.get("quests") if isinstance(state.get("quests"), list) else []
+
+    digest_chars: List[Dict[str, Any]] = []
+    for c in chars[:60]:
+        if not isinstance(c, dict):
+            continue
+        ov = c.get("overview") if isinstance(c.get("overview"), dict) else {}
+        body = c.get("body") if isinstance(c.get("body"), dict) else {}
+        digest_chars.append(
+            {
+                "id": str(c.get("id") or ""),
+                "name": str(c.get("name") or ""),
+                "role": str(c.get("role") or "major"),
+                "locked": bool(c.get("locked", False)),
+                "title": str(c.get("title") or "")[:40],
+                "relation": str(c.get("relation") or "")[:40],
+                "affinity": c.get("affinity", 0),
+                "currency": c.get("currency", 0),
+                "location": str(c.get("location") or "")[:60],
+                "overview": {
+                    "age": str(ov.get("age") or "")[:24],
+                    "gender": str(ov.get("gender") or "")[:16],
+                    "race": str(ov.get("race") or "")[:24],
+                    "occupation": str(ov.get("occupation") or "")[:60],
+                    "attributes": [
+                        f"{a.get('name')}:{a.get('value')}/{a.get('maxValue')}"
+                        for a in (ov.get("attributes") or [])[:12]
+                        if isinstance(a, dict) and a.get("name")
+                    ],
+                },
+                "clothing": str(body.get("clothing") or "")[:80],
+                "condition": str(body.get("condition") or "")[:80],
+                "items": [
+                    f"{it.get('name')}×{it.get('quantity', 1)}({it.get('quality', '普通')})"
+                    for it in (c.get("items") or [])[:20]
+                    if isinstance(it, dict) and it.get("name")
+                ],
+                "skills": [
+                    str(s.get("name") or "")
+                    for s in (c.get("skills") or [])[:12]
+                    if isinstance(s, dict) and s.get("name")
+                ],
+                "effects": [
+                    str(e.get("name") or "")
+                    for e in (c.get("effects") or [])[:12]
+                    if isinstance(e, dict) and e.get("name")
+                ],
+                "bioBrief": str(c.get("bio") or "")[:140],
+            }
+        )
+
+    digest = {
+        "anchoredProtagonist": {"id": anchored_protag_id, "name": anchored_protag_name},
+        "identityAnchors": {
+            "playerAliases": list(identity_profiles.get("playerAliases") or [])[:8],
+            "npcAliases": list(identity_profiles.get("npcAliases") or [])[:16],
+            "forbiddenAuthorNames": list(identity_profiles.get("authorAliases") or [])[:8],
+            "ignoredNonPersonNames": list(identity_profiles.get("ignoredEntities") or [])[:12],
+        },
+        "world": {
+            "worldName": str(world.get("worldName") or "")[:80],
+            "dayLabel": str(world.get("dayLabel") or "")[:48],
+            "region": str(world.get("region") or "")[:80],
+            "visibility": str(world.get("visibility") or "")[:24],
+            "weather": str(world.get("weather") or "")[:80],
+            "sceneDesc": str(world.get("sceneDesc") or "")[:240],
+            "locations": [str(l.get("name") or "") for l in (world.get("locations") or [])[:24] if isinstance(l, dict)],
+            "factions": [str(f.get("name") or "") for f in (world.get("factions") or [])[:16] if isinstance(f, dict)],
+        },
+        "characters": digest_chars,
+        "quests": [
+            {
+                "id": str(q.get("id") or ""),
+                "title": str(q.get("title") or "")[:60],
+                "status": str(q.get("status") or "active"),
+                "targetCharacterName": str(q.get("targetCharacterName") or "")[:40],
+            }
+            for q in quests[:24]
+            if isinstance(q, dict)
+        ],
+    }
+    return json.dumps(digest, ensure_ascii=False)
+
+
+def _merge_sublist_non_destructive(
+    old_list: Any,
+    new_list: Any,
+    *,
+    key_field: str = "name",
+    max_items: int = 120,
+) -> List[Dict[str, Any]]:
+    """无损合并子数组（items/skills/effects/parts/relations/tattoos/modifications/attributes）：
+    - 保留全部既有条目（绝不因 AI 省略没写就清空背包/技能/部位）；
+    - 同 id 或同 key_field 命中且未锁定时，做非空字段增量补全；
+    - 新条目直接追加。
+    """
+    out: List[Dict[str, Any]] = [copy.deepcopy(x) for x in (old_list or []) if isinstance(x, dict)]
+    if not isinstance(new_list, list) or not new_list:
+        return out[:max_items]
+
+    by_id: Dict[str, int] = {}
+    by_key: Dict[str, int] = {}
+    for idx, item in enumerate(out):
+        iid = str(item.get("id") or "").strip()
+        if iid:
+            by_id[iid] = idx
+        kv = str(item.get(key_field) or "").strip().lower()
+        if kv:
+            by_key[kv] = idx
+
+    for cand in new_list:
+        if isinstance(cand, str) and cand.strip():
+            cand = {key_field: cand.strip()}
+        if not isinstance(cand, dict):
+            continue
+        cid = str(cand.get("id") or "").strip()
+        ckey = str(cand.get(key_field) or cand.get("name") or "").strip()
+        ckey_low = ckey.lower()
+        if not ckey_low:
+            continue
+        hit_idx = by_id.get(cid) if cid in by_id else by_key.get(ckey_low)
+        if hit_idx is not None:
+            existing = out[hit_idx]
+            if existing.get("locked"):
+                continue
+            for fk, fv in cand.items():
+                if fk in ("id", "locked"):
+                    continue
+                if isinstance(fv, str):
+                    sv = fv.strip()
+                    if sv and sv.lower() not in _EMPTY_OR_UNKNOWN_VALS:
+                        # 保护已有更详尽描述不被缩水短句覆盖
+                        old_sv = str(existing.get(fk) or "").strip()
+                        if not old_sv or len(sv) >= len(old_sv) * 0.6 or fk in ("state", "level", "duration", "intensity", "relationType", "attitude"):
+                            existing[fk] = sv
+                elif isinstance(fv, list):
+                    if fv:
+                        existing[fk] = fv
+                elif fv is not None:
+                    existing[fk] = fv
+        elif len(out) < max_items:
+            cloned = copy.deepcopy(cand)
+            out.append(cloned)
+            new_idx = len(out) - 1
+            if cid:
+                by_id[cid] = new_idx
+            by_key[ckey_low] = new_idx
+    return out[:max_items]
+
+
+def _safe_merge_arcadia_ai_patch(
+    *,
+    latest_base: Dict[str, Any],
+    patch: Dict[str, Any],
+    mode: str,
+    instruction: str,
+    anchored_protag_id: str,
+    anchored_protag_name: str,
+    explicit_protag_requested: bool,
+    fresh_ch: Optional[Character],
+    identity_profiles: Dict[str, Any],
+) -> Dict[str, Any]:
+    """后端代码级确定性合并守卫：
+    1. 唯一主角铁律：严禁 AI 把其他角色篡位成主角、严禁出现多个主角、严禁把主角改名为“角色 1”；
+    2. 人物防随机篡改：未提及角色 100% 保留；sync_from_chat 下稳定基础属性不覆写已有值；任何模式拒绝空/未知值覆盖；
+    3. 背包与 7 大子模块无损增量并集，彻底杜绝 AI 清空已有道具（如分离环）与属性；
+    4. 拦截非人物卡名、场外作者名（authorAliases）、忽略实体与概念道具（如 拘束展台）进入人物列表。
+    """
+    merged = copy.deepcopy(latest_base)
+    inst_text = str(instruction or "").strip()
+    inst_low = inst_text.lower()
+    is_sync_mode = mode == "sync_from_chat"
+
+    ignored_lower = {
+        str(x).strip().lower()
+        for x in [
+            *(identity_profiles.get("ignoredEntities") or []),
+            *(identity_profiles.get("authorAliases") or []),
+        ]
+        if str(x).strip()
+    }
+    card_non_person = is_non_person_card(
+        fresh_ch,
+        ignored_entities=identity_profiles.get("ignoredEntities") or [],
+        author_aliases=identity_profiles.get("authorAliases") or [],
+    )
+    card_name = str(fresh_ch.name if fresh_ch is not None else "").strip()
+    card_name_low = card_name.lower()
+
+    # 1. 世界状态无损合并（禁止空值覆写已有非空世界概览，保留所有既有地点/势力/词条/事件）
+    if isinstance(patch.get("world"), dict):
+        base_world = merged.get("world") if isinstance(merged.get("world"), dict) else {}
+        next_world = copy.deepcopy(base_world)
+        pw = patch["world"]
+        for scalar_k in ("dayLabel", "region", "visibility", "weather", "sceneDesc", "worldName", "era", "overview"):
+            val = pw.get(scalar_k)
+            if isinstance(val, str):
+                sv = val.strip()
+                if sv and sv.lower() not in _EMPTY_OR_UNKNOWN_VALS:
+                    old_v = str(next_world.get(scalar_k) or "").strip()
+                    if scalar_k == "overview" and old_v and is_sync_mode and len(sv) < len(old_v):
+                        continue
+                    next_world[scalar_k] = sv
+        if isinstance(pw.get("coreRules"), list) and pw["coreRules"]:
+            old_rules = [str(r).strip() for r in (next_world.get("coreRules") or []) if str(r).strip()]
+            seen_r = {r.lower() for r in old_rules}
+            for r in pw["coreRules"]:
+                sr = str(r or "").strip()
+                if sr and sr.lower() not in seen_r:
+                    old_rules.append(sr)
+                    seen_r.add(sr.lower())
+            next_world["coreRules"] = old_rules[:48]
+        for list_key, name_key, cap in (
+            ("locations", "name", 150),
+            ("factions", "name", 100),
+            ("loreEntries", "title", 200),
+            ("worldEvents", "title", 150),
+        ):
+            if isinstance(pw.get(list_key), list):
+                next_world[list_key] = _merge_sublist_non_destructive(
+                    next_world.get(list_key),
+                    pw[list_key],
+                    key_field=name_key,
+                    max_items=cap,
+                )
+        merged["world"] = next_world
+
+    # 2. 人物列表无损增量合并 + 防随机篡改 + 防主角篡位
+    base_chars: List[Dict[str, Any]] = [copy.deepcopy(c) for c in (latest_base.get("characters") or []) if isinstance(c, dict)]
+
+    # 预先建立既有角色索引（id / 精确名 / 规范别名）
+    def _find_char_idx(cid: str, cname: str) -> Optional[int]:
+        if cid:
+            for i, c in enumerate(base_chars):
+                if str(c.get("id") or "") == cid:
+                    return i
+        cn_low = cname.strip().lower()
+        if cn_low:
+            for i, c in enumerate(base_chars):
+                if str(c.get("name") or "").strip().lower() == cn_low:
+                    return i
+            ckey = _canonical_person_key(cname)
+            if ckey and len(ckey) >= 2:
+                for i, c in enumerate(base_chars):
+                    if _canonical_person_key(str(c.get("name") or "")) == ckey:
+                        return i
+        return None
+
+    def _merge_single_char_fields(old_c: Dict[str, Any], raw_c: Dict[str, Any]) -> None:
+        if old_c.get("locked"):
+            return
+        old_name = str(old_c.get("name") or "").strip()
+        # 判断玩家指令是否显式点名了该角色（按指令编辑时，仅对点名角色放开基础档案修改，旁观角色保持稳定不被乱改）
+        char_mentioned = (
+            not is_sync_mode
+            and bool(inst_low)
+            and (
+                (old_name and old_name.lower() in inst_low)
+                or (old_c.get("role") == "protagonist" and any(w in inst_text for w in ("主角", "玩家", "我")))
+            )
+        )
+        allow_overwrite_stable = char_mentioned
+
+        # 姓名保护：禁止改成“角色 1”等泛称；仅在原名是占位符时才允许用真名补齐
+        new_name = clean_card_generator_noise(raw_c.get("name") or "")[:48]
+        if new_name and not _is_generic_placeholder_char_name(new_name):
+            if _is_generic_placeholder_char_name(old_name):
+                old_c["name"] = new_name
+
+        # 角色分组 role 保护：绝不允许 AI 私自把非主角改成 protagonist，也绝不允许把主角降级
+        raw_role = str(raw_c.get("role") or "").strip()
+        if old_c.get("role") != "protagonist" and raw_role in ("favorite", "major", "minor") and allow_overwrite_stable:
+            old_c["role"] = raw_role
+
+        # 稳定文字档案字段：同步模式下已有有效值绝不乱改；指令模式下同样禁止空/未知值覆写
+        for fk in ("title", "relation", "personality", "appearance", "bio"):
+            nv = raw_c.get(fk)
+            if not isinstance(nv, str):
+                continue
+            sv = clean_card_generator_noise(nv, preserve_newlines=(fk in ("personality", "appearance", "bio"))).strip()
+            if not sv or sv.lower() in _EMPTY_OR_UNKNOWN_VALS:
+                continue
+            ov = str(old_c.get(fk) or "").strip()
+            if not ov or ov.lower() in _EMPTY_OR_UNKNOWN_VALS or _looks_incomplete_or_broken_text(ov):
+                old_c[fk] = sv
+            elif allow_overwrite_stable:
+                # 即使在指令模式下，也避免 AI 用一句话把 1000 字完整人设 bio 意外缩水覆写掉
+                if fk == "bio" and len(ov) >= 240 and len(sv) < len(ov) * 0.5 and "重写" not in inst_text and "简介" not in inst_text:
+                    continue
+                old_c[fk] = sv
+
+        # 动态字段：位置 / 状态标签 / 好感 / 金钱
+        new_loc = str(raw_c.get("location") or "").strip()
+        if new_loc and new_loc.lower() not in _EMPTY_OR_UNKNOWN_VALS:
+            old_c["location"] = new_loc[:120]
+
+        if isinstance(raw_c.get("statusTags"), list) and raw_c["statusTags"]:
+            old_tags = [str(t).strip() for t in (old_c.get("statusTags") or []) if str(t).strip()]
+            seen_t = {t.lower() for t in old_tags}
+            for t in raw_c["statusTags"]:
+                st = str(t or "").strip()[:32]
+                if st and st.lower() not in seen_t and st.lower() not in _EMPTY_OR_UNKNOWN_VALS:
+                    old_tags.append(st)
+                    seen_t.add(st.lower())
+            old_c["statusTags"] = old_tags[:20]
+
+        if old_c.get("role") != "protagonist" and raw_c.get("affinity") is not None:
+            try:
+                new_aff = int(float(raw_c["affinity"]))
+                old_aff = int(float(old_c.get("affinity") or 0))
+                # 防止 AI 偷懒填 0 把已有非零好感清零
+                if new_aff != 0 or old_aff == 0 or allow_overwrite_stable:
+                    old_c["affinity"] = max(-100, min(999, new_aff))
+            except (TypeError, ValueError):
+                pass
+
+        if raw_c.get("currency") is not None:
+            try:
+                new_cur = int(float(raw_c["currency"]))
+                old_cur = int(float(old_c.get("currency") or 0))
+                # 防止 AI 未提及余额时填 0 意外清零金钱
+                if new_cur > 0 or old_cur == 0 or (allow_overwrite_stable and any(w in inst_text for w in ("钱", "加隆", "余额", "清空", "扣"))):
+                    old_c["currency"] = max(0, min(999999999, new_cur))
+            except (TypeError, ValueError):
+                pass
+
+        # overview 深度保守合并
+        raw_ov = raw_c.get("overview") if isinstance(raw_c.get("overview"), dict) else {}
+        old_ov = old_c.setdefault("overview", {})
+        for ok in ("age", "gender", "race", "occupation"):
+            nv = raw_ov.get(ok) if raw_ov.get(ok) is not None else raw_c.get(ok)
+            if not isinstance(nv, (str, int, float)):
+                continue
+            sv = str(nv).strip()
+            if not sv or sv.lower() in _EMPTY_OR_UNKNOWN_VALS:
+                continue
+            cur_v = str(old_ov.get(ok) or "").strip()
+            if not cur_v or cur_v.lower() in _EMPTY_OR_UNKNOWN_VALS:
+                old_ov[ok] = sv
+            elif allow_overwrite_stable:
+                old_ov[ok] = sv
+        raw_attrs = raw_ov.get("attributes") if isinstance(raw_ov.get("attributes"), list) else raw_c.get("attributes")
+        if isinstance(raw_attrs, list):
+            old_ov["attributes"] = _merge_sublist_non_destructive(old_ov.get("attributes"), raw_attrs, key_field="name", max_items=64)
+
+        # body 深度保守合并（稳定生理特征防乱改，着装/状态/敏感度随剧情更新）
+        raw_body = raw_c.get("body") if isinstance(raw_c.get("body"), dict) else {}
+        old_body = old_c.setdefault("body", {})
+        for bk in ("height", "build", "skin", "hair", "eyes", "summary"):
+            nv = raw_body.get(bk)
+            if not isinstance(nv, str):
+                continue
+            sv = nv.strip()
+            if not sv or sv.lower() in _EMPTY_OR_UNKNOWN_VALS:
+                continue
+            cur_v = str(old_body.get(bk) or "").strip()
+            if not cur_v or cur_v.lower() in _EMPTY_OR_UNKNOWN_VALS or allow_overwrite_stable:
+                old_body[bk] = sv
+        for bk in ("clothing", "condition", "sensitivity"):
+            nv = raw_body.get(bk)
+            if not isinstance(nv, str):
+                continue
+            sv = nv.strip()
+            if sv and sv.lower() not in _EMPTY_OR_UNKNOWN_VALS:
+                old_body[bk] = sv
+        if isinstance(raw_body.get("parts"), list):
+            old_body["parts"] = _merge_sublist_non_destructive(old_body.get("parts"), raw_body["parts"], key_field="part", max_items=64)
+
+        # 6 大集合 + 背包物品：全部无损并集合并，绝不清空原有物品（如分离环）与技能
+        for sub_k, kf, cap in (
+            ("items", "name", 200),
+            ("skills", "name", 64),
+            ("effects", "name", 64),
+            ("relations", "targetName", 64),
+            ("tattoos", "name", 64),
+            ("modifications", "name", 64),
+        ):
+            if isinstance(raw_c.get(sub_k), list):
+                old_c[sub_k] = _merge_sublist_non_destructive(old_c.get(sub_k), raw_c[sub_k], key_field=kf, max_items=cap)
+
+    if isinstance(patch.get("characters"), list):
+        for raw_c in patch["characters"]:
+            if not isinstance(raw_c, dict):
+                continue
+            raw_id = str(raw_c.get("id") or "").strip()
+            raw_name = clean_card_generator_noise(raw_c.get("name") or "")[:48]
+            raw_role = str(raw_c.get("role") or "").strip()
+
+            # 如果 AI 返回了无名/泛称对象（如 "角色 1"）且标记为 protagonist 或匹配主角 id，精准映射回已锚定主角而不是乱建“角色 1”
+            if _is_generic_placeholder_char_name(raw_name):
+                if raw_id == anchored_protag_id or raw_role == "protagonist":
+                    hit_p = _find_char_idx(anchored_protag_id, anchored_protag_name)
+                    if hit_p is not None:
+                        safe_raw = copy.deepcopy(raw_c)
+                        safe_raw.pop("name", None)
+                        _merge_single_char_fields(base_chars[hit_p], safe_raw)
+                continue
+
+            # 拦阻非人物卡名、场外作者名（如 小此）、忽略实体与概念道具（如 拘束展台）
+            if raw_name.lower() in ignored_lower:
+                continue
+            if card_non_person and card_name_low and raw_name.lower() == card_name_low and not raw_c.get("locked"):
+                continue
+
+            hit_idx = _find_char_idx(raw_id, raw_name)
+            if hit_idx is not None:
+                _merge_single_char_fields(base_chars[hit_idx], raw_c)
+            else:
+                # 仅对真正合理的新增人物放行（拦截道具/概念/作者/泛称）
+                is_non_p, _ = _looks_like_non_person_concept_or_object(raw_name, str(raw_c.get("bio") or ""))
+                if is_non_p:
+                    continue
+                is_anchored_name = (
+                    anchored_protag_name
+                    and _canonical_person_key(raw_name) == _canonical_person_key(anchored_protag_name)
+                )
+                if not is_anchored_name and not is_plausible_person_name(
+                    raw_name,
+                    card_name=card_name,
+                    card_is_non_person=card_non_person,
+                    ignored_lower=ignored_lower,
+                    allow_prefixed_title=True,
+                ):
+                    continue
+                if len(base_chars) < 120:
+                    new_c = copy.deepcopy(raw_c)
+                    # 新增角色默认严禁擅自抢占 protagonist 位置（除非它正是锚定主角名）
+                    if not is_anchored_name and str(new_c.get("role") or "") == "protagonist":
+                        new_c["role"] = "major"
+                    if not str(new_c.get("id") or "").strip():
+                        new_c["id"] = f"char_{uuid.uuid4().hex[:8]}"
+                    base_chars.append(new_c)
+
+    # 3. 唯一主角铁律最终裁决（无论 AI 返回了什么顺序或 role，这里保证绝对且唯一正确）
+    if base_chars:
+        target_p_idx: Optional[int] = None
+        if anchored_protag_name and not _is_generic_placeholder_char_name(anchored_protag_name):
+            # 若用户明确指定了谁是主角，或列表里存在该真名角色，直接定位到它
+            target_p_idx = _find_char_idx("", anchored_protag_name)
+        if target_p_idx is None and anchored_protag_id:
+            target_p_idx = _find_char_idx(anchored_protag_id, "")
+        if target_p_idx is None:
+            for i, c in enumerate(base_chars):
+                if c.get("role") == "protagonist":
+                    target_p_idx = i
+                    break
+        if target_p_idx is None:
+            target_p_idx = 0
+
+        # 如果用户显式指定了新主角（如「小糖是主角」），且之前原主角是占位名（如「角色 1」/「sssss」），
+        # 先把占位原主角的背包物品与金钱无损转移给新主角，并清理掉空壳占位主角！
+        if explicit_protag_requested and anchored_protag_name and not _is_generic_placeholder_char_name(anchored_protag_name):
+            if target_p_idx is not None:
+                p_cur = base_chars[target_p_idx]
+                if _is_generic_placeholder_char_name(p_cur.get("name")):
+                    p_cur["name"] = anchored_protag_name
+                else:
+                    # 找到可能残余的占位原主角，迁移其物品后移除
+                    new_base: List[Dict[str, Any]] = []
+                    for i, c in enumerate(base_chars):
+                        if i != target_p_idx and c.get("role") == "protagonist" and _is_generic_placeholder_char_name(c.get("name")) and not c.get("locked"):
+                            p_cur["items"] = _merge_sublist_non_destructive(p_cur.get("items"), c.get("items"), key_field="name", max_items=200)
+                            if int(p_cur.get("currency") or 0) == 0 and int(c.get("currency") or 0) > 0:
+                                p_cur["currency"] = c["currency"]
+                            continue
+                        new_base.append(c)
+                    base_chars = new_base
+                    target_p_idx = _find_char_idx(str(p_cur.get("id") or ""), anchored_protag_name) or 0
+            else:
+                # 找不到时，若原 0 号是占位主角则原地更名，否则新建唯一主角放首位
+                if _is_generic_placeholder_char_name(base_chars[0].get("name")):
+                    base_chars[0]["name"] = anchored_protag_name
+                    target_p_idx = 0
+                else:
+                    base_chars.insert(
+                        0,
+                        normalize_character_record(
+                            {
+                                "id": f"char_protag_{uuid.uuid4().hex[:6]}",
+                                "name": anchored_protag_name,
+                                "role": "protagonist",
+                                "title": "主角",
+                                "relation": "本人",
+                                "bio": "当前剧情唯一主角。",
+                                "source": "manual",
+                            },
+                            0,
+                            norm_items=[],
+                        ),
+                    )
+                    target_p_idx = 0
+
+        # 将唯一主角固定在索引 0，确保其 role="protagonist" 且名字不是“角色 1”
+        protag_obj = base_chars.pop(target_p_idx)
+        protag_obj["role"] = "protagonist"
+        if anchored_protag_name and not _is_generic_placeholder_char_name(anchored_protag_name):
+            if explicit_protag_requested or _is_generic_placeholder_char_name(protag_obj.get("name")):
+                protag_obj["name"] = anchored_protag_name
+        # 其余所有角色严禁拥有 role="protagonist"
+        orig_roles_by_id = {
+            str(c.get("id") or ""): str(c.get("role") or "major")
+            for c in (latest_base.get("characters") or [])
+            if isinstance(c, dict)
+        }
+        for other in base_chars:
+            if other.get("role") == "protagonist":
+                prev_r = orig_roles_by_id.get(str(other.get("id") or ""), "major")
+                other["role"] = prev_r if prev_r in ("favorite", "major", "minor") else "major"
+        base_chars.insert(0, protag_obj)
+
+    if base_chars:
+        merged["characters"] = base_chars
+
+    # 4. 任务列表无损增量合并（绝不因 AI 省略没写而清空既有任务）
+    if isinstance(patch.get("quests"), list):
+        merged["quests"] = _merge_sublist_non_destructive(
+            merged.get("quests"),
+            patch["quests"],
+            key_field="title",
+            max_items=120,
+        )
+    return merged
 
 
 async def run_arcadia_ai_edit(
@@ -1374,10 +1974,11 @@ async def run_arcadia_ai_edit(
     mode: str,
     instruction: str = "",
     requested_model: str = "",
+    protagonist_name: str = "",
 ) -> Dict[str, Any]:
     """使用酒馆当前已有 LLM 连接执行阿卡狄亚终端「AI 编辑」：
-    - mode="sync_from_chat"：读取当前会话最近剧情，自动同步人物位置/好感、物品增减、任务进度与世界实况；
-    - mode="instruction"：根据玩家一句自然语言要求（如生成传说道具、新建NPC、发布任务）直接更新终端 JSON 状态。
+    - mode="sync_from_chat"：读取当前会话最近剧情，增量补全人物动态状态、背包物品、任务进度与世界实况（严禁篡改已有稳定属性与唯一主角）；
+    - mode="instruction"：根据玩家一句自然语言要求（如指定主角、生成传说道具、新建NPC、修改属性）精准增量更新终端 JSON 状态。
     """
     with SessionLocal() as db:
         user = db.get(User, user_id)
@@ -1418,6 +2019,51 @@ async def run_arcadia_ai_edit(
         current_state, _ = hydrate_arcadia_state_from_database(
             db, user, ch, sess, current_state, force_refresh=False
         )
+
+        # 读取会话身份锚定配置（玩家别名/NPC别名/场外作者名/忽略实体）
+        memory_db: Dict[str, Any] = {}
+        try:
+            parsed_mdb = json.loads(getattr(sess, "memory_db_json", "{}") or "{}")
+            if isinstance(parsed_mdb, dict):
+                memory_db = parsed_mdb
+        except Exception:
+            memory_db = {}
+        identity_profiles = memory_db.get("identityProfiles") or memory_db.get("identity_profiles") or {}
+        if not isinstance(identity_profiles, dict):
+            identity_profiles = {}
+
+        # 解析唯一主角锚点：前端显式框 > 指令里备注“谁是主角” > 当前已有非占位主角 > 人设/记忆库主角名
+        explicit_protag_name = clean_card_generator_noise(protagonist_name)[:48]
+        if _is_generic_placeholder_char_name(explicit_protag_name):
+            explicit_protag_name = _extract_explicit_protagonist_from_instruction(instruction)
+        explicit_protag_requested = bool(explicit_protag_name and not _is_generic_placeholder_char_name(explicit_protag_name))
+
+        cur_chars = current_state.get("characters") if isinstance(current_state.get("characters"), list) else []
+        existing_protag = next((c for c in cur_chars if isinstance(c, dict) and c.get("role") == "protagonist"), None)
+        if existing_protag is None and cur_chars and isinstance(cur_chars[0], dict):
+            existing_protag = cur_chars[0]
+
+        resolved_default_protag = resolve_protagonist_name(db, user, sess, memory_db)
+        if explicit_protag_requested:
+            anchored_protag_name = explicit_protag_name
+        elif existing_protag is not None and not _is_generic_placeholder_char_name(existing_protag.get("name")):
+            anchored_protag_name = str(existing_protag.get("name") or "").strip()
+        else:
+            anchored_protag_name = resolved_default_protag
+
+        # 若列表中已有对应主角名则锁定其 id，否则沿用原主角 id
+        matched_anchor_char = next(
+            (
+                c
+                for c in cur_chars
+                if isinstance(c, dict)
+                and anchored_protag_name
+                and _canonical_person_key(str(c.get("name") or "")) == _canonical_person_key(anchored_protag_name)
+            ),
+            existing_protag,
+        )
+        anchored_protag_id = str((matched_anchor_char or {}).get("id") or "char_protagonist")
+
         recent_rows = db.scalars(
             select(ChatMessageEntity)
             .where(ChatMessageEntity.chat_id == sess.id)
@@ -1432,8 +2078,8 @@ async def run_arcadia_ai_edit(
                 txt = str(branches[idx] or "").strip()
             except Exception:
                 txt = ""
-            if txt:
-                speaker = user.nickname if r.role == "user" else ch.name
+            if txt and not txt.startswith(("*生成异常", "生成异常：")):
+                speaker = (anchored_protag_name or user.nickname) if r.role == "user" else ch.name
                 recent_lines.append(f"{speaker}: {txt[:900]}")
 
         memory_bundle = load_session_native_memory_bundle(db, user, character_id=ch.id)
@@ -1446,21 +2092,27 @@ async def run_arcadia_ai_edit(
             raise ValueError("当前酒馆尚未配置可用的云端模型，请先在「模型与语音」中启用官方模型或配置自定义 API。")
 
         sys_prompt = (
-            "你是墨屿酒馆「阿卡狄亚终端」结构化数据编辑助手。你必须只返回一个合法 JSON 对象，不要包含 Markdown 代码块或任何解释。\n"
+            "你是墨屿酒馆「阿卡狄亚终端」高精度增量数据编辑助手。你必须只返回一个合法 JSON 对象，不要包含 Markdown 代码块或任何解释。\n"
             "返回的 JSON 格式必须严格为：\n"
-            '{"summary": "本次修改说明(中文)", "patch": {"world": {...可选}, "characters": [...可选完整数组], "quests": [...可选完整数组]}}\n'
-            "规则：\n"
-            "1. 保留现有未提及的角色、物品、技能、效果、身体部位、关系、纹身、改造和任务，不要无故清空；locked=true 的条目禁止删除；\n"
-            "2. 严禁把场景卡名、活动名、群像卡标题或提取器说明（如 VTB拍卖会/由小说角色卡提取器生成）当作人物！只登记剧情中真实出场的人物；\n"
-            "3. 每个人物支持 7 大模块：overview(age/gender/race/occupation/attributes数组)、skills(name/category/level/progress/description)、"
-            "effects(name/kind/intensity/duration/source/description)、body(summary/height/build/hair/eyes/clothing/condition/sensitivity/parts)、"
-            "relations(targetName/relationType/affinity/attitude/summary)、tattoos(name/part/kind/effect/description)、"
-            "modifications(name/part/kind/state/effect/description)；请尽量根据剧情与记忆库补全完整；\n"
-            "4. world 字段不仅包含当前场景(dayLabel/region/visibility/weather/sceneDesc)，还包含整个世界(worldName/era/overview/coreRules/locations/factions/loreEntries/worldEvents)；\n"
-            "5. 品质 quality 只能取：普通/精良/非凡/稀有/史诗/传说/神话/禁忌；若未变动某字段可在 patch 中省略。"
+            '{"summary": "本次修改说明(中文)", "patch": {"world": {...可选增量}, "characters": [...仅放需要新增或更新的角色对象], "quests": [...可选增量]}}\n'
+            "【绝对铁律（违反任何一条均为严重错误）】\n"
+            f"1. 唯一主角锁定：本会话唯一主角是「{anchored_protag_name}」（id=\"{anchored_protag_id}\", role=\"protagonist\"）。"
+            "严禁将任何其他角色设为 role=\"protagonist\"！严禁更改主角的真实姓名！严禁输出“角色 1”“未知”“主角”等泛称占位名！\n"
+            "2. 严禁随机乱改属性：已存在角色的性别、年龄、种族、职业、性格、外貌、背景简介、金钱、好感、背包物品，凡剧情/指令未明确要求变动的，禁止篡改、禁止编造、禁止填 0 或“未知”覆盖！未变动角色直接在 patch.characters 中省略即可，服务端会自动无损保留。\n"
+            "3. 增量补全原则：更新已有角色时必须带上其原始 id 与 name，仅填入需要新增或明确变化的字段/物品/技能/效果/部位；绝不要把已有背包物品（如分离环等）删除。\n"
+            "4. 严格过滤非人物：严禁把场外作者/导演（forbiddenAuthorNames）、场景/群像卡名（ignoredNonPersonNames）、以及道具/设施/概念（如 拘束展台、分离环、豁免权）当作人物放进 characters！\n"
+            "5. 每个人物 7 大模块：overview(age/gender/race/occupation/attributes)、skills、effects、body(summary/height/build/hair/eyes/clothing/condition/sensitivity/parts)、relations、tattoos、modifications 以及 items；"
+            "品质 quality 只能取：普通/精良/非凡/稀有/史诗/传说/神话/禁忌。"
+        )
+        state_digest_json = _build_ai_edit_state_digest(
+            current_state,
+            anchored_protag_id=anchored_protag_id,
+            anchored_protag_name=anchored_protag_name,
+            identity_profiles=identity_profiles,
         )
         user_content_parts = [
-            "【当前阿卡狄亚终端状态】\n" + json.dumps(current_state, ensure_ascii=False)[:14000],
+            f"【唯一主角铁律】唯一主角 = 「{anchored_protag_name}」(id={anchored_protag_id})，其余所有人均为非主角（favorite/major/minor）。",
+            "【当前阿卡狄亚终端精简状态（未提及角色与未提及字段由服务端自动完整保留）】\n" + state_digest_json,
         ]
         if memory_bundle.get("macroSummary"):
             user_content_parts.append("【记忆库宏观摘要】\n" + str(memory_bundle["macroSummary"])[:1800])
@@ -1476,12 +2128,14 @@ async def run_arcadia_ai_edit(
             user_content_parts.append("【近期对话剧情】\n" + "\n".join(recent_lines)[-8000:])
         if mode == "sync_from_chat":
             user_content_parts.append(
-                "【任务】请严格根据上面的记忆库与近期对话剧情，补全真实剧情人物的 7 大信息页签（概览/技能/效果/身体/关系/纹身/改造）、"
-                "随身物品与装备、任务进展，以及整个世界的地点全图、势力、核心规则与当前场景实况。"
-                + (f"\n附加要求：{instruction.strip()}" if instruction.strip() else "")
+                "【任务】请严格只根据上面的记忆库与近期对话剧情，做保守增量更新：补充剧情中新获得的随身物品/装备、新状态/着装变化、任务进展与当前场景实况。"
+                "不要改动已有角色未发生变化的年龄/性别/性格/背景/金钱/好感，也不要改动唯一主角归属。"
+                + (f"\n【玩家补充备注（必须严格遵守）】{instruction.strip()}" if instruction.strip() else "")
             )
         else:
-            user_content_parts.append(f"【玩家编辑指令】\n{instruction.strip() or '检查并润色当前人物、物品与全量世界状态描述'}")
+            user_content_parts.append(
+                f"【玩家编辑指令（只执行以下明确改动，不要擅自改动无关角色与属性）】\n{instruction.strip() or '检查并补充当前缺失的人物物品与世界状态描述'}"
+            )
 
         prompt_messages = [
             {"role": "system", "content": sys_prompt},
@@ -1492,7 +2146,7 @@ async def run_arcadia_ai_edit(
         held = False
         if off_snap is not None:
             try:
-                held = reserve(db, user.id, request_id, off_snap, prompt_messages, 3000)
+                held = reserve(db, user.id, request_id, off_snap, prompt_messages, 6000)
             except ValueError as exc:
                 raise PermissionError(str(exc)) from exc
 
@@ -1504,8 +2158,8 @@ async def run_arcadia_ai_edit(
             async with asyncio.timeout(90.0):
                 async for delta in stream_llm_completion(
                     messages=prompt_messages,
-                    temperature=0.45,
-                    sampling={"max_tokens": 3000},
+                    temperature=0.12,
+                    sampling={"max_tokens": 6000},
                     user=user_snap,
                     official_model=off_snap,
                     usage_out=usage_out,
@@ -1552,83 +2206,23 @@ async def run_arcadia_ai_edit(
                     ChatSession.character_id == character_id,
                 )
             )
-            # 基于数据库最新快照安全合并补丁：保护已锁定条目，并阻止 AI 误将非人物卡名塞回人物列表
             latest_base = normalize_arcadia_session_state(
                 getattr(fresh_sess, "arcadia_state_json", "{}") if fresh_sess is not None else current_state,
                 fresh_ch,
                 fresh_user if fresh_user is not None else user_snap,  # type: ignore[arg-type]
             )
-            merged = copy.deepcopy(latest_base)
-            if isinstance(patch.get("world"), dict):
-                base_world = merged.get("world") if isinstance(merged.get("world"), dict) else {}
-                next_world = {**base_world, **patch["world"]}
-                # 保留世界表中已锁定的地点、势力与词条
-                for list_key, name_key in (("locations", "name"), ("factions", "name"), ("loreEntries", "title")):
-                    old_locked = [
-                        x for x in (base_world.get(list_key) or [])
-                        if isinstance(x, dict) and x.get("locked")
-                    ]
-                    if old_locked and isinstance(next_world.get(list_key), list):
-                        cur_names = {
-                            str(x.get(name_key) or "").strip().lower()
-                            for x in next_world[list_key]
-                            if isinstance(x, dict)
-                        }
-                        for lk in old_locked:
-                            if str(lk.get(name_key) or "").strip().lower() not in cur_names:
-                                next_world[list_key].append(lk)
-                merged["world"] = next_world
-
-            if isinstance(patch.get("characters"), list) and patch["characters"]:
-                card_non_person = is_non_person_card(fresh_ch)
-                card_name_low = str(fresh_ch.name if fresh_ch is not None else "").strip().lower()
-                old_chars_by_id = {
-                    str(c.get("id") or ""): c
-                    for c in (latest_base.get("characters") or [])
-                    if isinstance(c, dict)
-                }
-                old_chars_by_name = {
-                    str(c.get("name") or "").strip().lower(): c
-                    for c in (latest_base.get("characters") or [])
-                    if isinstance(c, dict) and str(c.get("name") or "").strip()
-                }
-                merged_chars: List[Dict[str, Any]] = []
-                seen_ids: set[str] = set()
-                for raw_c in patch["characters"]:
-                    if not isinstance(raw_c, dict):
-                        continue
-                    rn = str(raw_c.get("name") or "").strip()
-                    if card_non_person and card_name_low and rn.lower() == card_name_low and not raw_c.get("locked"):
-                        continue
-                    old_c = old_chars_by_id.get(str(raw_c.get("id") or "")) or old_chars_by_name.get(rn.lower())
-                    if old_c is not None:
-                        c_copy = copy.deepcopy(raw_c)
-                        # 保护该人物下所有 locked=True 的子条目（物品/技能/效果/关系/纹身/改造）
-                        for sub_k in ("items", "skills", "effects", "relations", "tattoos", "modifications"):
-                            old_sub_locked = [
-                                x for x in (old_c.get(sub_k) or [])
-                                if isinstance(x, dict) and x.get("locked")
-                            ]
-                            if old_sub_locked:
-                                new_sub = list(c_copy.get(sub_k) or []) if isinstance(c_copy.get(sub_k), list) else []
-                                existing_sub_ids = {str(x.get("id") or "") for x in new_sub if isinstance(x, dict)}
-                                for lk in old_sub_locked:
-                                    if str(lk.get("id") or "") not in existing_sub_ids:
-                                        new_sub.append(lk)
-                                c_copy[sub_k] = new_sub
-                        merged_chars.append(c_copy)
-                        seen_ids.add(str(old_c.get("id") or ""))
-                    else:
-                        merged_chars.append(raw_c)
-                # 保留未被 AI 返回但已锁定的原有角色
-                for old_c in (latest_base.get("characters") or []):
-                    if isinstance(old_c, dict) and old_c.get("locked") and str(old_c.get("id") or "") not in seen_ids:
-                        merged_chars.append(old_c)
-                if merged_chars:
-                    merged["characters"] = merged_chars
-
-            if isinstance(patch.get("quests"), list):
-                merged["quests"] = patch["quests"]
+            # 代码级确定性无损增量合并（保护所有未改动角色、属性与背包，且强裁决唯一主角）
+            merged = _safe_merge_arcadia_ai_patch(
+                latest_base=latest_base,
+                patch=patch,
+                mode=mode,
+                instruction=instruction,
+                anchored_protag_id=anchored_protag_id,
+                anchored_protag_name=anchored_protag_name,
+                explicit_protag_requested=explicit_protag_requested,
+                fresh_ch=fresh_ch,
+                identity_profiles=identity_profiles,
+            )
             merged["enabled"] = True
             norm_final = normalize_arcadia_session_state(
                 merged,
@@ -1637,6 +2231,29 @@ async def run_arcadia_ai_edit(
             )
             if fresh_sess is not None:
                 fresh_sess.arcadia_state_json = json.dumps(norm_final, ensure_ascii=False)
+                # 若本次用户明确备注/指定了主角，自动持久化写入记忆库 identityProfiles.playerAliases，永久记住唯一主角
+                if explicit_protag_requested and anchored_protag_name:
+                    try:
+                        mdb_save = json.loads(getattr(fresh_sess, "memory_db_json", "{}") or "{}")
+                        if not isinstance(mdb_save, dict):
+                            mdb_save = {}
+                        id_prof = mdb_save.get("identityProfiles")
+                        if not isinstance(id_prof, dict):
+                            id_prof = {}
+                        p_aliases = [str(x).strip() for x in (id_prof.get("playerAliases") or []) if str(x).strip()]
+                        p_aliases = [anchored_protag_name] + [x for x in p_aliases if x.lower() != anchored_protag_name.lower()]
+                        id_prof["playerAliases"] = p_aliases[:16]
+                        # 同步将该名从 npcAliases 移除，避免冲突
+                        n_aliases = [
+                            str(x).strip()
+                            for x in (id_prof.get("npcAliases") or [])
+                            if str(x).strip() and str(x).strip().lower() != anchored_protag_name.lower()
+                        ]
+                        id_prof["npcAliases"] = n_aliases[:32]
+                        mdb_save["identityProfiles"] = id_prof
+                        fresh_sess.memory_db_json = json.dumps(mdb_save, ensure_ascii=False)
+                    except Exception:
+                        pass
         settled = True
         return {
             "ok": True,
@@ -2437,6 +3054,7 @@ def normalize_upstream_workshop_items(
             0,
             999999999,
         )
+        raw_content_text = str(row.get("content") or row.get("rawContent") or "").strip()[:16000]
         v1_summary = ""
         if v1_xml:
             v1_summary = (
@@ -2451,19 +3069,52 @@ def normalize_upstream_workshop_items(
             or disp.get("summary")
             or lore.get("mechanism_usage")
             or v1_summary
-            or (str(row.get("content") or "")[:180] if not pkg else "")
+            or (raw_content_text[:220] if not pkg else "")
         ).strip()[:240]
         if not pkg and v1_xml:
             v1_effs = [
                 ln.strip().lstrip("-•·* ")
                 for ln in (v1_xml.get("core_effects") or "").splitlines()
                 if ln.strip()
-            ][:12]
+            ][:32]
+            pkg = {
+                "meta": {
+                    "author": author_name,
+                    "product_category": cat,
+                    "redeem_price": redeem_price,
+                    "point_price": point_price,
+                    "tags": tags,
+                },
+                "item": {
+                    "item_name": v1_name or name,
+                    "category": cat,
+                    "item_type": item_type,
+                    "quality": quality,
+                    "effect": v1_effs,
+                },
+                "display": {
+                    "summary": summary,
+                    "description": (v1_xml.get("item_data") or summary).strip()[:4000],
+                },
+                "lore": {
+                    "origin": (v1_xml.get("origin") or "").strip()[:1000],
+                    "mechanism_usage": (v1_xml.get("mechanism_usage") or "").strip()[:4000],
+                    "roleplay_scenarios": (v1_xml.get("roleplay_scenarios") or "").strip()[:3000],
+                    "trigger_keywords": (v1_xml.get("trigger_keywords") or "").strip()[:600],
+                    "ai_directive": (v1_xml.get("ai_directive") or "").strip()[:1500],
+                    "raw_content": raw_content_text,
+                },
+            }
+        elif pkg and raw_content_text:
+            pkg_lore = pkg.get("lore") if isinstance(pkg.get("lore"), dict) else {}
+            if not pkg_lore.get("raw_content"):
+                pkg = {**pkg, "lore": {**pkg_lore, "raw_content": raw_content_text}}
+        elif not pkg and raw_content_text:
             pkg = {
                 "meta": {"author": author_name, "product_category": cat, "redeem_price": redeem_price, "point_price": point_price},
-                "item": {"item_name": v1_name or name, "category": cat, "item_type": item_type, "quality": quality, "effect": v1_effs},
-                "display": {"summary": summary},
-                "lore": {"mechanism_usage": v1_xml.get("mechanism_usage", "")},
+                "item": {"item_name": name, "category": cat, "item_type": item_type, "quality": quality, "effect": []},
+                "display": {"summary": summary, "description": raw_content_text[:4000]},
+                "lore": {"raw_content": raw_content_text},
             }
 
         my_vote = str(row.get("myVote") or row.get("viewerReaction") or "").strip()
@@ -2504,6 +3155,7 @@ def normalize_upstream_workshop_items(
                 "redeemPrice": redeem_price,
                 "worldName": str(row.get("worldName") or meta.get("world_name") or "阿卡狄亚原服"),
                 "summary": summary,
+                "rawContent": raw_content_text,
                 "package": pkg,
                 "likesCount": _safe_int(row.get("likeCount") if row.get("likeCount") is not None else row.get("likesCount"), 0, 0),
                 "dislikesCount": _safe_int(row.get("dislikeCount") if row.get("dislikeCount") is not None else row.get("dislikesCount"), 0, 0),

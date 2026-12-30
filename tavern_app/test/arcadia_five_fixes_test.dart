@@ -457,5 +457,88 @@ void main() {
       expect(find.byKey(const Key('task_accept_confirm_btn')), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('兑换中心点击商品卡片或详情按钮弹出完整道具详情弹窗并支持展开原文零溢出',
+        (tester) async {
+      tester.view.physicalSize = const Size(340, 760);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      const mockWorkshop = <ArcadiaWorkshopItem>[
+        ArcadiaWorkshopItem(
+          id: 'ws_deflect_1',
+          name: '商品: 偏转立场',
+          source: 'external',
+          authorName: 'zc610873289',
+          productCategory: '饰品',
+          itemType: '项链',
+          quality: '传说',
+          tags: <String>['防御', '力场'],
+          redeemPrice: 180,
+          worldName: '阿卡狄亚原服',
+          summary: '阿卡狄亚·流光偏转宝石项链',
+          rawContent: '<Item_Name>\n阿卡狄亚·流光偏转宝石项链\n<Core_Effects>\n- 偏转护盾：自动偏转正面物理冲击',
+          likesCount: 3,
+          package: <String, dynamic>{
+            'display': <String, dynamic>{
+              'description': '镶嵌着淡蓝折射晶核的精致锁骨链，能够感知高速袭来的动能冲击并自动展开偏转力场。',
+            },
+            'item': <String, dynamic>{
+              'effect': <String>[
+                '偏转护盾：自动偏转正面袭来的高速物理攻击',
+                '微光示警：遭遇潜藏敌意时晶核发出轻颤',
+              ],
+            },
+            'lore': <String, dynamic>{
+              'origin': '由圣罗兰蒂工坊的光学炼金师锻造。',
+              'mechanism_usage': '佩戴于颈部即自动绑定，单次过载后需充能 10 分钟。',
+            },
+          },
+        ),
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTavernTheme(TavernThemePreset.starlightOracle),
+          home: Scaffold(
+            body: ArcadiaTerminalView(
+              characterId: 'char_elena',
+              accentColor: const Color(0xFFF472B6),
+              initialTab: 'network',
+              bootstrapLoaderOverride: (_, __) async =>
+                  _mockFullArcadiaBootstrap(extConnected: true),
+              initialWorkshopItemsOverride: mockWorkshop,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 切换到兑换中心子页签
+      final wsTab = find.text('兑换中心');
+      await tester.ensureVisible(wsTab);
+      await tester.tap(wsTab);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('arcadia_workshop_card_ws_deflect_1')), findsOneWidget);
+      expect(find.byKey(const Key('arcadia_workshop_detail_btn_ws_deflect_1')), findsOneWidget);
+
+      // 点击商品卡片打开详情弹窗
+      await tester.tap(find.byKey(const Key('arcadia_workshop_detail_btn_ws_deflect_1')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('arcadia_workshop_detail_dialog')), findsOneWidget);
+      expect(find.textContaining('自动展开偏转力场'), findsOneWidget);
+      expect(find.textContaining('偏转护盾：自动偏转正面袭来的高速物理攻击'), findsOneWidget);
+      expect(find.textContaining('佩戴于颈部即自动绑定'), findsOneWidget);
+      expect(find.text('展开完整设定原文'), findsOneWidget);
+
+      // 展开完整设定原文并关闭弹窗，零溢出零异常
+      await tester.ensureVisible(find.text('展开完整设定原文'));
+      await tester.tap(find.text('展开完整设定原文'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('<Core_Effects>'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
   });
 }

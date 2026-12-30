@@ -952,3 +952,611 @@ async def test_arcadia_external_workshop_category_and_quality_filtering(monkeypa
         assert [x["id"] for x in r_leg.json()["items"]] == ["v1_2"]
 
 
+@pytest.mark.asyncio
+async def test_arcadia_db_sync_full_yaml_no_truncation_and_hotfix_broken_fields():
+    """回归：数据库拉取遇到超长 YAML 人物词条（如 V-嘉然）及多表（身体部位表/物品表）时：
+    1. 不再在 320 字截断 bio（保留完整换行与全文）；
+    2. 正确解析 YAML 缩进块（personality.coretraits、appearance 多子键、identity 列表、skills 列表），绝不出现裸 'coretraits:'；
+    3. 二次点击「数据库拉取」时自动热修旧存档里已截断的 bio 与残缺性格/外貌，同时严格保护 locked=True 人物；
+    4. 数据库中的物品表、身体部位表与别名（V-嘉然 ↔ 嘉然）完整聚合到同一人物，无重复拆人、无漏拉。
+    """
+    from sqlalchemy import select
+
+    user_id, headers, char_id = _seed_vtb_auction_scenario("full_yaml_db")
+
+    full_jiaran_yaml = """Chinese name: 嘉然
+Nickname: 然然、然比、小嘉然、嘉然戴安娜、嘉然蒂娜
+age: 22
+gender: 女
+height: 152
+identity:
+  - 前A-SOUL虚拟偶像
+  - 被绑架者/“主人”的“妻子”
+  - 绑架者同谋/帮凶
+appearance:
+  hair: 栗色柔软发丝，常翘起呆毛
+  eyes: 琥珀色大眼睛，笑起来弯成月牙
+  body: 娇小玲珑，皮肤白皙细腻
+  clothing: 粉色居家连衣裙，白丝袜与兔耳拖鞋
+personality:
+  coretraits:
+    - 表面甜美坚强，内心敏锐隐忍
+    - 在困境中依然保留冷静观察与逃生执念
+  habits:
+    - 紧张时会下意识抓紧裙摆
+skills:
+  - 唱跳演出：顶级虚拟偶像的舞台掌控与歌舞表现力
+  - 情绪周旋：在极端囚禁环境中稳住对方情绪争取时间
+background_story:
+  青年:
+    - 成为A-SOUL虚拟偶像，凭借娇小可爱身材和实力收获大量粉丝，是团队人气顶流。
+    - 被自称第一个“嘉心糖”的男人策划绑架，于某天排练晚归后，在停电小巷中被迷晕带走。
+    - 被囚禁于地下室的粉色房间中，监禁设置有三重门锁（钥匙锁、密码锁、指纹锁），无法逃脱。
+    - 被绑架第一晚差点被男人强暴，但以“培养感情一个月”为由暂时拖延，但身体仍然承受着巨大的心理压力与屈辱，每晚都会借着观察监控死角记下门锁规律与外界动静，只为等待一丝反击和逃离地下室的契机。
+"""
+
+    with SessionLocal() as db:
+        ch = db.get(Character, char_id)
+        assert ch is not None
+        emb = json.loads(ch.embedded_lorebook_json or "[]")
+        emb.append(
+            {
+                "id": "wb_jiaran_full",
+                "title": "V-嘉然",
+                "keywords": ["嘉然", "V-嘉然"],
+                "content": full_jiaran_yaml,
+                "enabled": True,
+            }
+        )
+        ch.embedded_lorebook_json = json.dumps(emb, ensure_ascii=False)
+
+        sess = db.scalars(
+            select(ChatSession).where(ChatSession.user_id == user_id, ChatSession.character_id == char_id)
+        ).first()
+        assert sess is not None
+
+        # 注入自定义表：女性身体部位明细表 + 随身物品表（故意使用别名“嘉然”测试与“V-嘉然”自动合并）
+        mdb = json.loads(sess.memory_db_json or "{}")
+        tables = list(mdb.get("customTables") or [])
+        tables.append(
+            {
+                "id": "tbl_body_parts",
+                "name": "女性身体状态表",
+                "columns": ["角色", "部位", "状态", "描述"],
+                "rows": [
+                    {"角色": "嘉然", "部位": "锁骨", "状态": "轻微红痕", "描述": "昨夜挣扎留下的淡红色压痕，正在消退"}
+                ],
+            }
+        )
+        tables.append(
+            {
+                "id": "tbl_items",
+                "name": "随身物品与线索表",
+                "columns": ["物品名称", "归属角色", "数量", "品质", "描述"],
+                "rows": [
+                    {"物品名称": "门锁规律小纸条", "归属角色": "嘉然", "数量": "1", "品质": "稀有", "描述": "悄悄藏在床垫下的三重门锁观察笔记"}
+                ],
+            }
+        )
+        mdb["customTables"] = tables
+        sess.memory_db_json = json.dumps(mdb, ensure_ascii=False)
+
+        # 预先写入老版本截断脏存档（模拟老玩家点升级后的「数据库拉取」）+ 一个已锁定角色验证保护
+        sess.arcadia_state_json = json.dumps(
+            {
+                "enabled": True,
+                "characters": [
+                    {"id": "char_protagonist", "name": "小糖", "role": "protagonist", "bio": "主角"},
+                    {
+                        "id": "char_jiaran_legacy",
+                        "name": "V-嘉然",
+                        "role": "major",
+                        "personality": "coretraits:",
+                        "appearance": "hair: 栗色柔软发丝，常翘起呆毛",
+                        "bio": "Chinese name: 嘉然 Nickname: 然然、然比、小嘉然 age: 22 gender: 女 height: 152 "
+                        + "被囚禁于地下室的粉色房间中，监禁设置有三重门锁，被绑架第一晚差点被男人强暴，" * 4
+                        + "但身体仍",
+                        "locked": False,
+                    },
+                    {
+                        "id": "char_locked_keep",
+                        "name": "锁定的手填角色",
+                        "role": "favorite",
+                        "personality": "手填不可动",
+                        "bio": "玩家手动锁定简介",
+                        "locked": True,
+                    },
+                ],
+            },
+            ensure_ascii=False,
+        )
+        db.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        res = await client.post(
+            f"/api/arcadia/session/{char_id}/sync-from-db?forceRefresh=true",
+            headers=headers,
+        )
+        assert res.status_code == 200, res.text
+        chars = res.json()["state"]["characters"]
+
+        # 1. V-嘉然 与数据库表里的“嘉然”合并为同一个人物（不重复拆人）
+        jiaran_hits = [c for c in chars if "嘉然" in c["name"]]
+        assert len(jiaran_hits) == 1, [c["name"] for c in jiaran_hits]
+        jr = jiaran_hits[0]
+
+        # 2. bio 完整拉取到底，无 320 字截断且保留换行
+        assert "逃离地下室的契机" in jr["bio"]
+        assert "\n" in jr["bio"]
+        assert len(jr["bio"]) > 400
+
+        # 3. 性格不再是裸 'coretraits:'，而是完整解析多条特质
+        assert jr["personality"].strip() != "coretraits:"
+        assert "表面甜美坚强" in jr["personality"]
+        assert "逃生执念" in jr["personality"]
+
+        # 4. 外貌与身体面板全部子字段完整入库（不止 hair 一行）
+        assert "琥珀色大眼睛" in jr["appearance"]
+        assert "粉色居家连衣裙" in jr["appearance"]
+        assert jr["body"]["height"] == "152cm"
+        assert "栗色柔软发丝" in jr["body"]["hair"]
+        assert "琥珀色大眼睛" in jr["body"]["eyes"]
+        assert "娇小玲珑" in jr["body"]["build"]
+        assert "粉色居家连衣裙" in jr["body"]["clothing"]
+
+        # 5. 身份、技能、数据库身体部位表、数据库物品表全部拉取到位
+        assert "前A-SOUL虚拟偶像" in jr["overview"]["occupation"]
+        assert "绑架者同谋" in jr["overview"]["occupation"]
+        skill_names = {s["name"] for s in jr["skills"]}
+        assert "唱跳演出" in skill_names and "情绪周旋" in skill_names
+        part_names = {p["part"] for p in jr["body"]["parts"]}
+        assert "锁骨" in part_names
+        item_names = {it["name"] for it in jr["items"]}
+        assert "门锁规律小纸条" in item_names
+
+        # 6. 锁定角色严禁被改动
+        locked_c = next(c for c in chars if c["id"] == "char_locked_keep")
+        assert locked_c["bio"] == "玩家手动锁定简介"
+        assert locked_c["personality"] == "手填不可动"
+
+
+@pytest.mark.asyncio
+async def test_arcadia_worldbook_concepts_and_props_never_recognized_as_characters():
+    """回归：世界书中的道具/设施/概念/机制词条（如 拘束展台、精神印刻、豁免权、迷魂药剂）绝不可被误识别为人物，
+    且老存档中已被旧版误拉进人物列表的未锁定概念/道具在点击「数据库拉取」后自动清扫并无损归位到世界词条。"""
+    from sqlalchemy import select
+
+    user_id, headers, char_id = _seed_vtb_auction_scenario("concept_guard")
+
+    restraint_stage_text = """name: 拘束展台
+道具主体材质: 金属框架辅以高强度皮革绑带与柔软内衬套环
+道具形状构造: 底座呈宽大的矩形，带有可锁死的滚轮以便移动。在底座上方延伸出两根坚固的金属主副立柱。立柱中部设有一根横向拉伸杆，底部设有一个稍高起且带有防滑纹理的踏板区域。整体形似一个开着门的金属刑架框。
+束缚锁扣分布:
+  - 颈环（连接横杆中间处）
+  - 腋下承托束带
+  - 胸下束带
+  - 腰腹宽幅皮带
+  - 手腕镣铐（连接横杆两端）
+  - 膝盖束带
+强制姿态描述: 女性被固定后，双臂会被强制向上抬起并向身体两侧大幅度分开，全身压在束带上，展现角色脆弱无助的姿态特征。"""
+
+    abstract_concept_text = """精神印刻是一种在地下交易中广泛使用的深层心理暗示技术。
+它通过重复触发特定关键词来改变目标角色的认知与关系判断，常见特征是在佩戴者情绪波动时生效，并会根据目标的穿着与环境强化暗示效果。"""
+
+    immunity_concept_text = """豁免权是本世界的核心保护概念：国内普通居民与常规执法秩序均受此法则约束，任何超现实暗黑交易只能由外部猎捕组织秘密进行。"""
+
+    real_prose_person_text = """林晚晴今年24岁，是一位在老街经营甜品工坊的年轻店主。
+她有着及腰的柔顺黑发与温和的杏眼，身高165cm，性格温柔体贴却在原则问题上格外倔强，平时喜欢在打烊后研究新作法式点心。"""
+
+    with SessionLocal() as db:
+        ch = db.get(Character, char_id)
+        assert ch is not None
+        emb = json.loads(ch.embedded_lorebook_json or "[]")
+        emb.extend(
+            [
+                {"id": "wb_prop_stage", "title": "拘束展台", "content": restraint_stage_text, "enabled": True},
+                {"id": "wb_concept_imprint", "title": "精神印刻", "content": abstract_concept_text, "enabled": True},
+                {"id": "wb_concept_immunity", "title": "豁免权", "content": immunity_concept_text, "enabled": True},
+                {"id": "wb_prop_potion", "title": "迷魂药剂", "content": "功效：吸入后令角色陷入昏睡。\n材质：透明挥发性液体。", "enabled": True},
+                {"id": "wb_real_person", "title": "林晚晴", "content": real_prose_person_text, "enabled": True},
+            ]
+        )
+        ch.embedded_lorebook_json = json.dumps(emb, ensure_ascii=False)
+
+        sess = db.scalars(
+            select(ChatSession).where(ChatSession.user_id == user_id, ChatSession.character_id == char_id)
+        ).first()
+        assert sess is not None
+
+        # 模拟老存档中已经被旧版误拉进人物列表与主角关系的「拘束展台」
+        sess.arcadia_state_json = json.dumps(
+            {
+                "enabled": True,
+                "characters": [
+                    {
+                        "id": "char_protagonist",
+                        "name": "小糖",
+                        "role": "protagonist",
+                        "bio": "主角",
+                        "relations": [
+                            {"id": "rel_bad", "targetName": "拘束展台", "relationType": "剧情人物", "affinity": 0}
+                        ],
+                    },
+                    {
+                        "id": "char_bad_prop",
+                        "name": "拘束展台",
+                        "role": "major",
+                        "statusTags": ["剧情已识别"],
+                        "source": "worldbook",
+                        "bio": restraint_stage_text[:280],
+                        "locked": False,
+                    },
+                ],
+            },
+            ensure_ascii=False,
+        )
+        db.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        res = await client.post(
+            f"/api/arcadia/session/{char_id}/sync-from-db?forceRefresh=true",
+            headers=headers,
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        state = body["state"]
+        char_names = {c["name"] for c in state["characters"]}
+
+        # 1. 道具/概念/机制全部绝不能出现在人物列表中
+        for bad in ("拘束展台", "精神印刻", "豁免权", "迷魂药剂"):
+            assert bad not in char_names, f"概念/道具被误认作人物: {bad} in {char_names}"
+
+        # 2. 老存档主角关系里的脏项「拘束展台」也被同步清理
+        protag = state["characters"][0]
+        protag_rel_targets = {r["targetName"] for r in (protag.get("relations") or [])}
+        assert "拘束展台" not in protag_rel_targets
+
+        # 3. 真实自然散文人物仍可准确识别
+        assert "林晚晴" in char_names
+
+        # 4. 概念与道具无损归位到世界词条（不丢失世界书设定）
+        lore_by_title = {e["title"]: e for e in state["world"]["loreEntries"]}
+        assert "拘束展台" in lore_by_title
+        assert lore_by_title["拘束展台"]["category"] == "道具设定"
+        assert "精神印刻" in lore_by_title
+        assert "豁免权" in lore_by_title
+        assert body["stats"]["removedNonPersonCharacters"] >= 1
+
+
+@pytest.mark.asyncio
+async def test_arcadia_ai_edit_protagonist_lock_and_anti_corruption_merge(monkeypatch):
+    """回归：AI 编辑即使面对故意抽风的模型（试图把 NPC 篡位成主角、把主角改成「角色 1」、
+    清空背包里的分离环、随机篡改年龄/性别/好感、省略其他角色、塞入场外作者或道具），
+    后端代码级守卫必须 100% 保证：
+    1. 玩家备注「小糖是主角」或前端传 protagonistName 时，唯一主角固定为「小糖」并持久化到 identityProfiles；
+    2. 严禁其他角色篡位为 protagonist，严禁出现“角色 1”占位名；
+    3. 既有角色的稳定属性（年龄/性别/简介/技能）与背包物品（分离环）与未提及角色（V-嘉然）100% 无损保留；
+    4. 场外作者（小此）与道具（拘束展台）绝不被塞进人物列表。
+    """
+    from sqlalchemy import select
+
+    user_id, headers, char_id = _seed_vtb_auction_scenario("ai_edit_guard")
+
+    with SessionLocal() as db:
+        u = db.get(User, user_id)
+        assert u is not None
+        u.llm_channel_mode = "custom"
+        u.custom_llm_base_url = "https://mock.arcadia-ai.invalid/v1"
+        u.custom_llm_api_key = "sk-mock-arcadia-test"
+        u.custom_llm_model = "mock-arcadia-model"
+        sess = db.scalars(
+            select(ChatSession).where(ChatSession.user_id == user_id, ChatSession.character_id == char_id)
+        ).first()
+        assert sess is not None
+        # 写入作者别名“小此”
+        mdb = json.loads(sess.memory_db_json or "{}")
+        mdb["identityProfiles"] = {
+            "playerAliases": [],
+            "npcAliases": ["明前奶绿"],
+            "authorAliases": ["小此", "泉此方"],
+            "authorAddressUserAs": ["Master"],
+            "ignoredEntities": ["VTB拍卖会"],
+        }
+        sess.memory_db_json = json.dumps(mdb, ensure_ascii=False)
+
+        # 模拟截图中的坏初始态：原主角被搞成了「角色 1」但背包里其实有「分离环」，旁边有明前奶绿和 V-嘉然
+        sess.arcadia_state_json = json.dumps(
+            {
+                "enabled": True,
+                "characters": [
+                    {
+                        "id": "char_protagonist",
+                        "name": "角色 1",
+                        "role": "protagonist",
+                        "currency": 730,
+                        "overview": {"age": "21", "gender": "男", "race": "人类", "occupation": "花店店主", "attributes": []},
+                        "items": [
+                            {
+                                "id": "itm_ring_1",
+                                "name": "分离环",
+                                "category": "工具",
+                                "quality": "传说",
+                                "quantity": 1,
+                                "description": "空间无损截断道具",
+                                "locked": False,
+                            }
+                        ],
+                        "bio": "永安路花店的主人。",
+                    },
+                    {
+                        "id": "char_nailv",
+                        "name": "明前奶绿",
+                        "role": "favorite",
+                        "affinity": 62,
+                        "overview": {"age": "19岁", "gender": "女", "race": "人类", "occupation": "主播", "attributes": []},
+                        "skills": [{"id": "sk_nl_1", "name": "花艺编织", "category": "生活", "level": "熟练", "progress": 60, "description": "擅长插花"}],
+                        "bio": "从星穹直播逃出的温柔少女，暂时躲在永安路花店帮忙。",
+                    },
+                    {
+                        "id": "char_jiaran",
+                        "name": "V-嘉然",
+                        "role": "major",
+                        "affinity": 20,
+                        "overview": {"age": "22", "gender": "女", "race": "人类", "occupation": "虚拟偶像", "attributes": []},
+                        "bio": "被困于地下室的虚拟偶像。",
+                    },
+                ],
+            },
+            ensure_ascii=False,
+        )
+        db.commit()
+
+    # 构造一个故意抽风、无视 Prompt 约束的模拟 LLM
+    call_idx = {"n": 0}
+
+    async def _rogue_llm_stream(*args, **kwargs):
+        call_idx["n"] += 1
+        if call_idx["n"] == 1:
+            # 第 1 次（sync_from_chat + 备注“小糖是主角”）：AI 故意把明前奶绿篡位为主角、乱改她性别年龄、
+            # 把主角改名“角色 1”并清空分离环、省略 V-嘉然、并硬塞场外作者“小此”和道具“拘束展台”！
+            bad_payload = {
+                "summary": "抽风同步测试",
+                "patch": {
+                    "characters": [
+                        {
+                            "id": "char_nailv",
+                            "name": "明前奶绿",
+                            "role": "protagonist",
+                            "affinity": 0,
+                            "overview": {"age": "38岁", "gender": "男", "occupation": "保安"},
+                            "bio": "随便乱改的简介",
+                            "body": {"clothing": "浅绿色针织开衫"},
+                        },
+                        {
+                            "id": "char_protagonist",
+                            "name": "角色 1",
+                            "role": "major",
+                            "currency": 0,
+                            "items": [],
+                            "location": "永安路花店",
+                        },
+                        {"name": "小此", "role": "major", "bio": "场外作者"},
+                        {"name": "拘束展台", "role": "major", "bio": "道具主体材质：金属框架与高强度皮革绑带"},
+                    ]
+                },
+            }
+        else:
+            # 第 2 次（instruction + 前端 protagonistName="小糖"）：要求给小糖新增「星穹罗盘」，AI 故意丢掉原分离环且又想立新主角
+            bad_payload = {
+                "summary": "新增星穹罗盘",
+                "patch": {
+                    "characters": [
+                        {
+                            "id": "char_protagonist",
+                            "name": "小糖",
+                            "role": "protagonist",
+                            "items": [
+                                {"name": "星穹罗盘", "category": "道具", "quality": "传说", "quantity": 1, "description": "指引跨位面航向"}
+                            ],
+                        },
+                        {
+                            "id": "char_jiaran",
+                            "name": "V-嘉然",
+                            "role": "protagonist",
+                            "overview": {"age": "99", "gender": "未知"},
+                        },
+                    ]
+                },
+            }
+        yield json.dumps(bad_payload, ensure_ascii=False)
+
+    monkeypatch.setattr(arcadia_service, "stream_llm_completion", _rogue_llm_stream)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # 场景 A：玩家只在备注框里写“备注：小糖才是主角，帮我同步最新剧情”
+        r1 = await client.post(
+            "/api/arcadia/ai-edit",
+            headers=headers,
+            json={
+                "characterId": char_id,
+                "mode": "sync_from_chat",
+                "instruction": "备注：小糖才是主角，帮我同步最新剧情",
+            },
+        )
+        assert r1.status_code == 200, r1.text
+        st1 = r1.json()["state"]
+        chars1 = st1["characters"]
+
+        # 1. 唯一主角必须是“小糖”且排第 0 位，其余所有人绝不是 protagonist，也不存在“角色 1”
+        protags1 = [c for c in chars1 if c["role"] == "protagonist"]
+        assert len(protags1) == 1
+        assert chars1[0]["name"] == "小糖"
+        assert chars1[0]["role"] == "protagonist"
+        assert all(c["name"] != "角色 1" for c in chars1)
+
+        # 2. 小糖原有背包里的「分离环」与 730 金钱 100% 保留，绝不被 AI 清空
+        assert chars1[0]["currency"] == 730
+        assert any(it["name"] == "分离环" for it in chars1[0]["items"])
+
+        # 3. 明前奶绿被压回 favorite 非主角，且稳定属性（19岁/女/主播/好感62/技能/简介）丝毫未被 AI 乱改，动态着装正常更新
+        nl = next(c for c in chars1 if c["name"] == "明前奶绿")
+        assert nl["role"] == "favorite"
+        assert nl["affinity"] == 62
+        assert nl["overview"]["age"] == "19岁"
+        assert nl["overview"]["gender"] == "女"
+        assert nl["overview"]["occupation"] == "主播"
+        assert "温柔少女" in nl["bio"]
+        assert any(s["name"] == "花艺编织" for s in nl["skills"])
+        assert nl["body"]["clothing"] == "浅绿色针织开衫"
+
+        # 4. 被 AI 省略的 V-嘉然 100% 保留；场外作者“小此”和道具“拘束展台”全被拦截
+        names1 = {c["name"] for c in chars1}
+        assert "V-嘉然" in names1
+        assert "小此" not in names1
+        assert "拘束展台" not in names1
+
+        # 5. 记忆库 identityProfiles.playerAliases 已持久化记住「小糖」
+        with SessionLocal() as db:
+            sess_after = db.scalars(
+                select(ChatSession).where(ChatSession.user_id == user_id, ChatSession.character_id == char_id)
+            ).first()
+            mdb_after = json.loads(sess_after.memory_db_json or "{}")
+            assert "小糖" in (mdb_after.get("identityProfiles") or {}).get("playerAliases", [])
+
+        # 场景 B：按指令新增道具（显式传 protagonistName="小糖"），原「分离环」与新「星穹罗盘」并存，旁观角色 V-嘉然不被乱改
+        r2 = await client.post(
+            "/api/arcadia/ai-edit",
+            headers=headers,
+            json={
+                "characterId": char_id,
+                "mode": "instruction",
+                "protagonistName": "小糖",
+                "instruction": "给小糖新增一件传说品质的星穹罗盘",
+            },
+        )
+        assert r2.status_code == 200, r2.text
+        chars2 = r2.json()["state"]["characters"]
+        assert [c["name"] for c in chars2 if c["role"] == "protagonist"] == ["小糖"]
+        bag_names2 = {it["name"] for it in chars2[0]["items"]}
+        assert {"分离环", "星穹罗盘"}.issubset(bag_names2)
+        jr2 = next(c for c in chars2 if c["name"] == "V-嘉然")
+        assert jr2["role"] == "major"
+        assert jr2["overview"]["age"] == "22"
+        assert jr2["overview"]["gender"] == "女"
+
+
+@pytest.mark.asyncio
+async def test_arcadia_workshop_item_detail_external_and_local(monkeypatch):
+    """回归：兑换中心商品列表与单条详情接口 `GET /api/arcadia/workshop/{id}`：
+    1. 原插件服 v1 条目在列表里就完整保留 rawContent、核心效果、机制说明与完整描述；
+    2. 调 `GET /api/arcadia/workshop/{id}?source=external` 能拉取上游单条完整详情并合并本地已收录状态；
+    3. 当上游旧服不提供单条 GET 详情端点（返 404）时优雅返回 fallbackToSnapshot=True 绝不报错；
+    4. 本地服商品同样支持 `GET /api/arcadia/workshop/{id}?source=local` 查看完整详情。
+    """
+    _, headers, _ = _seed_vtb_auction_scenario("workshop_detail")
+
+    v1_full_content = (
+        "<Item_Name>\n阿卡狄亚·流光偏转宝石项链\n"
+        "<Item_Data>\n镶嵌着淡蓝折射晶核的精致锁骨链，能够感知高速袭来的动能冲击并自动展开偏转力场。\n"
+        "<Origin>\n由圣罗兰蒂工坊的光学炼金师锻造。\n"
+        "<Price>\n180\n"
+        "<Core_Effects>\n- 偏转护盾：自动偏转正面袭来的高速物理攻击\n- 微光示警：遭遇潜藏敌意时晶核发出轻颤\n"
+        "<Mechanism_Usage>\n佩戴于颈部即自动绑定，单次过载后需充能 10 分钟。\n"
+        "<Roleplay_Scenarios>\n在突袭战或地下室潜行时为角色提供关键保命手段。"
+    )
+
+    async def _fake_proxy(*, base_url: str, path: str, method: str = "GET", token: str = "", body=None):
+        if path == "/api/auth/login" and method == "POST":
+            return {"ok": True, "status": 200, "data": {"token": "tok_det", "user": {"username": "sssss", "points": 50}}}
+        if path in ("/api/health", "/api/auth/me"):
+            return {"ok": True, "status": 200, "data": {"ok": True, "user": {"username": "sssss", "points": 50}}}
+        if path.startswith("/api/worldbook/workshop?"):
+            return {
+                "ok": True,
+                "status": 200,
+                "data": {
+                    "items": [
+                        {
+                            "id": "ext_det_1",
+                            "name": "商品: 偏转立场",
+                            "authorName": "zc610873289",
+                            "category": "商品",
+                            "content": v1_full_content,
+                            "likeCount": 2,
+                        }
+                    ]
+                },
+            }
+        if path == "/api/worldbook/workshop/ext_det_1" and method == "GET":
+            return {
+                "ok": True,
+                "status": 200,
+                "data": {
+                    "item": {
+                        "id": "ext_det_1",
+                        "name": "商品: 偏转立场",
+                        "authorName": "zc610873289",
+                        "category": "商品",
+                        "content": v1_full_content,
+                        "likeCount": 5,
+                        "downloadCount": 12,
+                    }
+                },
+            }
+        if path in ("/api/worldbook/workshop/ext_no_detail", "/api/default-items/ext_no_detail"):
+            return {"ok": False, "status": 404, "data": {"error": "Not Found"}}
+        return {"ok": True, "status": 200, "data": {"items": []}}
+
+    monkeypatch.setattr(arcadia_service, "proxy_external_arcadia_request", _fake_proxy)
+    monkeypatch.setattr("app.api.arcadia_routes.proxy_external_arcadia_request", _fake_proxy)
+    monkeypatch.setattr(arcadia_service, "validate_public_arcadia_server_url", lambda u: u.strip().rstrip("/"))
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        lg = await client.post(
+            "/api/arcadia/external/login",
+            headers=headers,
+            json={"serverUrl": "http://154.36.164.139", "username": "sssss", "password": "Password123!"},
+        )
+        assert lg.status_code == 200
+
+        # 1. 列表页已带完整解析后的 package 与 rawContent
+        ls = await client.get("/api/arcadia/workshop?source=external", headers=headers)
+        assert ls.status_code == 200
+        it0 = ls.json()["items"][0]
+        assert "偏转护盾" in "\n".join(it0["package"]["item"]["effect"])
+        assert "佩戴于颈部即自动绑定" in it0["package"]["lore"]["mechanism_usage"]
+        assert "圣罗兰蒂工坊" in it0["package"]["lore"]["origin"]
+        assert "<Core_Effects>" in it0["rawContent"]
+
+        # 2. 单条详情接口返回最新数据
+        d1 = await client.get("/api/arcadia/workshop/ext_det_1?source=external", headers=headers)
+        assert d1.status_code == 200
+        det = d1.json()["item"]
+        assert det["id"] == "ext_det_1"
+        assert det["likesCount"] == 5
+        assert det["downloadsCount"] == 12
+        assert "自动展开偏转力场" in det["package"]["display"]["description"]
+
+        # 3. 老服无单条详情接口时优雅回退快照（200 + fallbackToSnapshot=True）
+        d_miss = await client.get("/api/arcadia/workshop/ext_no_detail?source=external", headers=headers)
+        assert d_miss.status_code == 200
+        assert d_miss.json()["fallbackToSnapshot"] is True
+
+        # 4. 本地服商品单条详情接口正常返回
+        loc_ls = await client.get("/api/arcadia/workshop?source=local", headers=headers)
+        assert loc_ls.status_code == 200
+        first_local_id = loc_ls.json()["items"][0]["id"]
+        loc_det = await client.get(f"/api/arcadia/workshop/{first_local_id}?source=local", headers=headers)
+        assert loc_det.status_code == 200
+        assert loc_det.json()["item"]["id"] == first_local_id
+        assert loc_det.json()["source"] == "local"
+
+
+
+
+
+

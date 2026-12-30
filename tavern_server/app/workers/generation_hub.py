@@ -29,9 +29,13 @@ from ..models.entities import ChatMessageEntity, ChatSession, OfficialModel, Use
 from ..services.admin_ops import check_user_daily_spend_limit, record_system_error
 from ..services.wallet_holds import reserve, release_hold
 from ..services.llm_client import (
+    SAFETY_FINISH_REASONS,
+    UpstreamStreamError,
+    _extract_http_error_parts,
     extract_llm_http_status_code,
     format_llm_admin_error,
     format_llm_user_error,
+    is_content_policy_error_text,
     stream_llm_completion,
 )
 
@@ -103,9 +107,20 @@ def _is_failover_eligible_error(exc: Exception) -> bool:
     ):
         return True
     code = extract_llm_http_status_code(exc)
-    if code in (401, 402, 403, 408, 429, 500, 502, 503, 504, 520, 522, 524, 529):
+    if code in (401, 402, 403, 408, 422, 429, 451, 500, 502, 503, 504, 520, 522, 524, 529):
         return True
-    msg = str(exc or "").lower()
+    err_code = ""
+    err_blob = str(exc or "")
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
+        r_msg, r_tip, r_code = _extract_http_error_parts(exc.response)
+        err_code = r_code
+        err_blob = f"{err_blob} {r_msg} {r_tip}".strip()
+    elif isinstance(exc, UpstreamStreamError):
+        err_code = exc.code
+        err_blob = f"{err_blob} {exc.error_message} {exc.tip}".strip()
+    if is_content_policy_error_text(err_blob, err_code):
+        return True
+    msg = err_blob.lower()
     return any(
         k in msg
         for k in (
@@ -649,11 +664,19 @@ class GenerationHub:
             async with asyncio.timeout(300 if held else None):
                 try:
                     await _consume_upstream(active_target_model)
+                    primary_finish = str(usage_out.get("finish_reason") or "").strip().lower()
+                    if not task_state.raw_buffer.strip() and primary_finish in SAFETY_FINISH_REASONS:
+                        # HTTP 200 但 0 字即触发安全策略拦截：在容灾块内抛出，使带备用上游的官方模型可自动切备用！
+                        raise UpstreamStreamError(
+                            f"上游模型安全策略拦截 [{primary_finish}]",
+                            code=primary_finish,
+                            status_code=422,
+                        )
                 except Exception as primary_exc:
                     if (
                         model_snapshot is not None
                         and model_snapshot.has_fallback
-                        and not task_state.raw_buffer
+                        and not task_state.raw_buffer.strip()
                         and _is_failover_eligible_error(primary_exc)
                     ):
                         await asyncio.to_thread(
@@ -664,9 +687,20 @@ class GenerationHub:
                             user_id=user_id,
                             model_name=model_snapshot.model_name,
                         )
+                        task_state.raw_buffer = ""
+                        task_state.display_text = ""
+                        prev_len = 0
+                        emitted_any = False
                         usage_out.clear()
                         active_target_model = model_snapshot.to_fallback_snapshot()
                         await _consume_upstream(active_target_model)
+                        fb_finish = str(usage_out.get("finish_reason") or "").strip().lower()
+                        if not task_state.raw_buffer.strip() and fb_finish in SAFETY_FINISH_REASONS:
+                            raise UpstreamStreamError(
+                                f"上游模型安全策略拦截 [{fb_finish}]",
+                                code=fb_finish,
+                                status_code=422,
+                            )
                     else:
                         raise
 
@@ -855,14 +889,14 @@ class GenerationHub:
                     f"{clean_prose}\n\n"
                     f"*(提示：本次回复已达预设最大长度上限 {max_tok} Tokens 而截断，可在「预设中心 → 采样参数与正则」调高 Max Tokens 后重生成)*"
                 ).strip()
-            elif finish_reason in (
-                "content_filter",
-                "safety",
-                "prohibited_content",
-                "blocklist",
-                "recitation",
-                "spii",
-            ):
+            elif finish_reason in SAFETY_FINISH_REASONS:
+                if not clean_prose.strip():
+                    # 零正文直接被上游安全策略截断（含仅含思考/状态标签剥离后 0 字）：走报错流 0 扣费释放预占，绝不落库空壳消息污染历史
+                    raise UpstreamStreamError(
+                        f"上游模型安全策略拦截 [{finish_reason}]",
+                        code=finish_reason,
+                        status_code=422,
+                    )
                 clean_prose = (
                     f"{clean_prose}\n\n"
                     f"*(提示：本次回复被上游模型安全策略提前中断 [{finish_reason}]，可调整表述或切换模型重试)*"

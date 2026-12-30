@@ -2,6 +2,72 @@ from urllib.parse import quote, urlsplit
 
 from ..engine.preset_engine import is_suspicious_system_prefill
 
+DEFAULT_GEMINI_SAFETY_SETTINGS = [
+    {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
+    {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
+    {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
+    {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
+]
+
+
+class UpstreamStreamError(RuntimeError):
+    """上游在流式/非流式响应体中内嵌的错误（保留原始 message / tip / code / status 以便精准分类与脱敏）。"""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        tip: str = "",
+        code: str = "",
+        status_code: int = 0,
+    ) -> None:
+        super().__init__(message or tip or "上游模型流式请求失败")
+        self.error_message = (message or "").strip()
+        self.tip = (tip or "").strip()
+        self.code = (code or "").strip()
+        self.status_code = int(status_code or 0)
+
+
+def extract_error_payload_fields(payload: object) -> tuple[str, str, str, int]:
+    """从上游 JSON 响应体或 SSE error 帧中提取 (message, tip, code, status_code)。"""
+    if not isinstance(payload, dict):
+        return (str(payload).strip() if payload is not None else "", "", "", 0)
+
+    err = payload.get("error")
+    msg = ""
+    tip = ""
+    code = ""
+    status_code = 0
+
+    if isinstance(err, dict):
+        msg = str(err.get("message") or err.get("detail") or "").strip()
+        tip = str(err.get("strawberry_tip") or err.get("tip") or "").strip()
+        raw_code = err.get("code")
+        if isinstance(raw_code, int) and 100 <= raw_code <= 599:
+            status_code = raw_code
+            code = str(err.get("reason") or err.get("status") or err.get("type") or "").strip()
+        else:
+            code = str(raw_code or err.get("reason") or err.get("status") or err.get("type") or "").strip()
+        if not status_code:
+            raw_status = err.get("status_code") or err.get("http_status")
+            if isinstance(raw_status, int) and 100 <= raw_status <= 599:
+                status_code = raw_status
+    elif isinstance(err, str):
+        msg = err.strip()
+
+    if not tip:
+        tip = str(payload.get("strawberry_tip") or payload.get("tip") or "").strip()
+    if not msg:
+        msg = str(payload.get("detail") or payload.get("message") or payload.get("msg") or "").strip()
+    if not code:
+        raw_top_code = payload.get("code") or payload.get("reason") or payload.get("type")
+        if isinstance(raw_top_code, int) and 100 <= raw_top_code <= 599:
+            status_code = status_code or raw_top_code
+        elif raw_top_code and str(raw_top_code).strip().lower() != "error":
+            code = str(raw_top_code).strip()
+
+    return msg, tip, code, status_code
+
 
 def _resolve_thinking_budget_from_params(params: dict) -> tuple[bool, int | None]:
     """从 preset/plugin sampling 字典解析思考预算，返回 (explicit_disable, budget_or_none)。"""
@@ -141,6 +207,11 @@ def native_request(base, model, key, messages, sampling, temperature=None):
     elif params.get("thinkingBudget") is not None:
         gen_cfg["thinkingConfig"] = {"thinkingBudget": int(params["thinkingBudget"])}
     body = {"contents": turns, "generationConfig": gen_cfg}
+    custom_safety = params.get("safetySettings")
+    if isinstance(custom_safety, list) and custom_safety:
+        body["safetySettings"] = custom_safety
+    else:
+        body["safetySettings"] = [dict(item) for item in DEFAULT_GEMINI_SAFETY_SETTINGS]
     if system:
         body["systemInstruction"] = {"parts": system}
     headers = {"x-goog-api-key": key}
@@ -207,7 +278,13 @@ def _native_usage(protocol, event, usage):
 
 def native_chunk(protocol, event, usage):
     if event.get("error") is not None or event.get("type") == "error":
-        raise RuntimeError("上游模型流式请求失败")
+        msg, tip, code, status_code = extract_error_payload_fields(event)
+        raise UpstreamStreamError(
+            msg or "上游模型流式请求失败",
+            tip=tip,
+            code=code,
+            status_code=status_code,
+        )
     _native_usage(protocol, event, usage)
     if protocol == "claude":
         delta = event.get("delta") or {}
@@ -215,6 +292,21 @@ def native_chunk(protocol, event, usage):
             usage["finish_reason"] = str(delta["stop_reason"])
         return delta.get("text", "") if delta.get("type") == "text_delta" else ""
     candidates = event.get("candidates") or []
+    prompt_feedback = event.get("promptFeedback")
+    if isinstance(prompt_feedback, dict):
+        block_reason = str(prompt_feedback.get("blockReason") or "").strip()
+        if (
+            block_reason
+            and block_reason.upper() != "BLOCK_REASON_UNSPECIFIED"
+            and not candidates
+        ):
+            usage["finish_reason"] = block_reason
+            block_msg = str(prompt_feedback.get("blockReasonMessage") or "").strip()
+            raise UpstreamStreamError(
+                block_msg or f"Gemini prompt blocked: {block_reason}",
+                code=block_reason.lower(),
+                status_code=422,
+            )
     if candidates and candidates[0].get("finishReason"):
         usage["finish_reason"] = str(candidates[0]["finishReason"])
     content = candidates[0].get("content") if candidates else None

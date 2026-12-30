@@ -731,25 +731,33 @@ class _ArcadiaCharacterDetailPanelState
               ],
               if (c.personality.isNotEmpty) ...[
                 const SizedBox(height: 8),
-                Text(
+                SelectableText(
                   '性格：${c.personality}',
-                  style: TextStyle(fontSize: 11.8, color: tokens.primaryText),
-                ),
-              ],
-              if (c.appearance.isNotEmpty) ...[
-                const SizedBox(height: 5),
-                Text(
-                  '外貌：${c.appearance}',
-                  style: TextStyle(fontSize: 11.8, color: tokens.secondaryText),
-                ),
-              ],
-              if (c.bio.isNotEmpty) ...[
-                const SizedBox(height: 5),
-                Text(
-                  c.bio,
                   style: TextStyle(
                     fontSize: 11.8,
                     height: 1.45,
+                    color: tokens.primaryText,
+                  ),
+                ),
+              ],
+              if (c.appearance.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                SelectableText(
+                  '外貌：${c.appearance}',
+                  style: TextStyle(
+                    fontSize: 11.8,
+                    height: 1.45,
+                    color: tokens.secondaryText,
+                  ),
+                ),
+              ],
+              if (c.bio.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                SelectableText(
+                  c.bio,
+                  style: TextStyle(
+                    fontSize: 11.8,
+                    height: 1.5,
                     color: tokens.secondaryText,
                   ),
                 ),
@@ -2252,21 +2260,26 @@ class _EditCharOverviewDialogState extends State<_EditCharOverviewDialog> {
               const SizedBox(height: 8),
               TextField(
                 controller: _personality,
+                minLines: 1,
+                maxLines: 4,
                 decoration:
                     const InputDecoration(labelText: '性格特征', isDense: true),
               ),
               const SizedBox(height: 8),
               TextField(
                 controller: _appearance,
+                minLines: 1,
+                maxLines: 4,
                 decoration:
                     const InputDecoration(labelText: '外貌概要', isDense: true),
               ),
               const SizedBox(height: 8),
               TextField(
                 controller: _bio,
-                maxLines: 3,
+                minLines: 4,
+                maxLines: 10,
                 decoration:
-                    const InputDecoration(labelText: '人物简介', isDense: true),
+                    const InputDecoration(labelText: '完整人物档案 / 简介', isDense: true),
               ),
             ],
           ),

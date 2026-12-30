@@ -33,6 +33,7 @@ class ArcadiaTerminalView extends StatefulWidget {
     this.onClose,
     this.onStateChanged,
     this.bootstrapLoaderOverride,
+    this.initialWorkshopItemsOverride,
   });
 
   final String characterId;
@@ -46,6 +47,7 @@ class ArcadiaTerminalView extends StatefulWidget {
   final VoidCallback? onClose;
   final VoidCallback? onStateChanged;
   final ArcadiaBootstrapLoader? bootstrapLoaderOverride;
+  final List<ArcadiaWorkshopItem>? initialWorkshopItemsOverride;
 
   @override
   State<ArcadiaTerminalView> createState() => _ArcadiaTerminalViewState();
@@ -616,6 +618,17 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
   }
 
   Future<void> _loadWorkshop({bool mineOnly = false}) async {
+    if (widget.initialWorkshopItemsOverride != null) {
+      if (mounted) {
+        setState(() {
+          _workshopItems = List<ArcadiaWorkshopItem>.from(
+            widget.initialWorkshopItemsOverride!,
+          );
+          _loadingWorkshop = false;
+        });
+      }
+      return;
+    }
     if (widget.bootstrapLoaderOverride != null) return;
     final seq = ++_workshopReqSeq;
     final src = _effectiveNetworkSource;
@@ -719,11 +732,25 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
       _snack('请先在角色聊天会话中打开阿卡狄亚终端后再使用 AI 编辑', isError: true);
       return;
     }
+    final currentProtag = _state.characters.firstWhere(
+      (c) => c.role == 'protagonist',
+      orElse: () => _state.characters.isNotEmpty
+          ? _state.characters.first
+          : const ArcadiaRoleCharacter(id: '', name: '', role: 'protagonist'),
+    );
+    final candidateNames = _state.characters
+        .map((c) => c.name.trim())
+        .where((n) => n.isNotEmpty && !RegExp(r'^角色\s*\d+$').hasMatch(n))
+        .toList();
     final res = await showDialog<Map<String, dynamic>>(
       context: context,
       barrierDismissible: false,
       builder: (_) => _ArcadiaAiEditDialog(
         characterId: widget.characterId.trim(),
+        initialProtagonistName: RegExp(r'^角色\s*\d+$').hasMatch(currentProtag.name.trim())
+            ? ''
+            : currentProtag.name.trim(),
+        candidateCharacterNames: candidateNames,
         roseColor: _rose,
         onError: (msg) => _snack(msg, isError: true),
       ),
@@ -2862,39 +2889,58 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      it.name,
-                                      style: TextStyle(
-                                        fontSize: 13.2,
-                                        fontWeight: FontWeight.w700,
-                                        color: qColor,
+                              InkWell(
+                                key: Key('arcadia_workshop_card_${it.id}'),
+                                borderRadius: BorderRadius.circular(8),
+                                onTap: () => unawaited(_openWorkshopItemDetail(it)),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(vertical: 2),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: Text(
+                                              it.name,
+                                              style: TextStyle(
+                                                fontSize: 13.2,
+                                                fontWeight: FontWeight.w700,
+                                                color: qColor,
+                                              ),
+                                            ),
+                                          ),
+                                          Text(
+                                            '${it.quality} · ${it.productCategory}/${it.itemType}',
+                                            style: TextStyle(
+                                              fontSize: 10.6,
+                                              color: tokens.secondaryText,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Icon(
+                                            Icons.chevron_right_rounded,
+                                            size: 16,
+                                            color: tokens.secondaryText,
+                                          ),
+                                        ],
                                       ),
-                                    ),
-                                  ),
-                                  Text(
-                                    '${it.quality} · ${it.productCategory}/${it.itemType}',
-                                    style: TextStyle(
-                                      fontSize: 10.6,
-                                      color: tokens.secondaryText,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              if (it.summary.isNotEmpty) ...[
-                                const SizedBox(height: 4),
-                                Text(
-                                  it.summary,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 11.6,
-                                    color: tokens.secondaryText,
+                                      if (it.summary.isNotEmpty) ...[
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          it.summary,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 11.6,
+                                            color: tokens.secondaryText,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
                                   ),
                                 ),
-                              ],
+                              ),
                               const SizedBox(height: 6),
                               Wrap(
                                 spacing: 6,
@@ -2906,6 +2952,22 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
                                     style: TextStyle(
                                       fontSize: 10.8,
                                       color: _gold,
+                                    ),
+                                  ),
+                                  OutlinedButton.icon(
+                                    key: Key('arcadia_workshop_detail_btn_${it.id}'),
+                                    style: OutlinedButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 2,
+                                      ),
+                                    ),
+                                    onPressed: () => unawaited(_openWorkshopItemDetail(it)),
+                                    icon: const Icon(Icons.visibility_outlined, size: 13),
+                                    label: const Text(
+                                      '详情',
+                                      style: TextStyle(fontSize: 11),
                                     ),
                                   ),
                                   FilledButton.tonal(
@@ -3048,6 +3110,50 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
                     ),
         ),
       ],
+    );
+  }
+
+  Future<void> _openWorkshopItemDetail(ArcadiaWorkshopItem it) async {
+    final src = it.source == 'external' ? 'external' : _lastNetworkSource;
+    await showDialog<void>(
+      context: context,
+      builder: (_) => _ArcadiaWorkshopDetailDialog(
+        initialItem: it,
+        source: src,
+        roseColor: _rose,
+        goldColor: _gold,
+        offlinePreview: widget.bootstrapLoaderOverride != null,
+        onItemRefreshed: (fresh) {
+          if (!mounted) return;
+          final cacheOwned = _sessionOwnedWorkshopKeys
+              .contains(_workshopOwnedCacheKey(src, fresh.id));
+          final mergedFresh =
+              (fresh.owned || it.owned || cacheOwned) ? fresh.copyWith(owned: true) : fresh;
+          setState(() {
+            _workshopItems = _workshopItems
+                .map((x) => x.id == mergedFresh.id ? mergedFresh : x)
+                .toList();
+          });
+        },
+        onCollect: (cur) async {
+          await _collectWorkshopItem(cur);
+          if (!mounted) return null;
+          return _workshopItems
+              .where((x) => x.id == cur.id)
+              .cast<ArcadiaWorkshopItem?>()
+              .firstOrNull;
+        },
+        onRedeem: (cur) => _redeemItemToBag(cur),
+        onVote: (cur, vote) async {
+          await _voteWorkshopItem(cur, vote);
+          if (!mounted) return null;
+          return _workshopItems
+              .where((x) => x.id == cur.id)
+              .cast<ArcadiaWorkshopItem?>()
+              .firstOrNull;
+        },
+        onCopied: () => _snack('已复制商品完整设定原文'),
+      ),
     );
   }
 
@@ -4612,11 +4718,15 @@ class _ArcadiaAiEditDialog extends StatefulWidget {
     required this.characterId,
     required this.roseColor,
     required this.onError,
+    this.initialProtagonistName = '',
+    this.candidateCharacterNames = const <String>[],
   });
 
   final String characterId;
   final Color roseColor;
   final ValueChanged<String> onError;
+  final String initialProtagonistName;
+  final List<String> candidateCharacterNames;
 
   @override
   State<_ArcadiaAiEditDialog> createState() => _ArcadiaAiEditDialogState();
@@ -4624,12 +4734,15 @@ class _ArcadiaAiEditDialog extends StatefulWidget {
 
 class _ArcadiaAiEditDialogState extends State<_ArcadiaAiEditDialog> {
   final TextEditingController _instCtrl = TextEditingController();
+  late final TextEditingController _protagCtrl =
+      TextEditingController(text: widget.initialProtagonistName);
   String _mode = 'sync_from_chat';
   bool _running = false;
 
   @override
   void dispose() {
     _instCtrl.dispose();
+    _protagCtrl.dispose();
     super.dispose();
   }
 
@@ -4643,6 +4756,7 @@ class _ArcadiaAiEditDialogState extends State<_ArcadiaAiEditDialog> {
           'characterId': widget.characterId,
           'mode': _mode,
           'instruction': _instCtrl.text.trim(),
+          'protagonistName': _protagCtrl.text.trim(),
         },
         timeout: const Duration(seconds: 95),
       );
@@ -4704,7 +4818,45 @@ class _ArcadiaAiEditDialogState extends State<_ArcadiaAiEditDialog> {
                   onSelectionChanged:
                       _running ? null : (s) => setState(() => _mode = s.first),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _protagCtrl,
+                  enabled: !_running,
+                  style: const TextStyle(fontSize: 12.5),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    labelText: '锁定唯一主角（防止 AI 错认或覆盖主角）',
+                    hintText: '输入唯一主角真名（如：小糖），留空则沿用当前主角',
+                    prefixIcon: Icon(
+                      Icons.shield_outlined,
+                      size: 16,
+                      color: widget.roseColor,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                ),
+                if (widget.candidateCharacterNames.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 5,
+                    runSpacing: 5,
+                    children: widget.candidateCharacterNames.take(6).map((n) {
+                      final active = _protagCtrl.text.trim() == n;
+                      return ChoiceChip(
+                        label: Text(n, style: const TextStyle(fontSize: 11)),
+                        selected: active,
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        onSelected: _running
+                            ? null
+                            : (_) => setState(() => _protagCtrl.text = n),
+                      );
+                    }).toList(),
+                  ),
+                ],
+                const SizedBox(height: 10),
                 TextField(
                   controller: _instCtrl,
                   enabled: !_running,
@@ -4712,8 +4864,8 @@ class _ArcadiaAiEditDialogState extends State<_ArcadiaAiEditDialog> {
                   style: const TextStyle(fontSize: 12.8),
                   decoration: InputDecoration(
                     hintText: _mode == 'sync_from_chat'
-                        ? '可选补充说明（留空则自动根据最近对话更新角色背包、好感、任务与世界实况）'
-                        : '例如：给主角锻造一件传说品质的「星穹罗盘」，附带 3 条奇幻空间效果并加入背包',
+                        ? '可选补充说明（已开启增量保护：仅补全最新物品/状态，不会清空背包或乱改既有角色属性）'
+                        : '例如：给小糖添加传说品质「分离环」并加入背包（未提及的角色与属性将自动完整保留）',
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(10),
                     ),
@@ -5448,6 +5600,594 @@ class _ArcadiaAddQuestDialogState extends State<_ArcadiaAddQuestDialog> {
           child: const Text('保存'),
         ),
       ],
+    );
+  }
+}
+
+class _ArcadiaWorkshopDetailDialog extends StatefulWidget {
+  const _ArcadiaWorkshopDetailDialog({
+    required this.initialItem,
+    required this.source,
+    required this.roseColor,
+    required this.goldColor,
+    required this.offlinePreview,
+    required this.onItemRefreshed,
+    required this.onCollect,
+    required this.onRedeem,
+    required this.onVote,
+    required this.onCopied,
+  });
+
+  final ArcadiaWorkshopItem initialItem;
+  final String source;
+  final Color roseColor;
+  final Color goldColor;
+  final bool offlinePreview;
+  final ValueChanged<ArcadiaWorkshopItem> onItemRefreshed;
+  final Future<ArcadiaWorkshopItem?> Function(ArcadiaWorkshopItem) onCollect;
+  final Future<void> Function(ArcadiaWorkshopItem) onRedeem;
+  final Future<ArcadiaWorkshopItem?> Function(ArcadiaWorkshopItem, String) onVote;
+  final VoidCallback onCopied;
+
+  @override
+  State<_ArcadiaWorkshopDetailDialog> createState() =>
+      _ArcadiaWorkshopDetailDialogState();
+}
+
+class _ArcadiaWorkshopDetailDialogState
+    extends State<_ArcadiaWorkshopDetailDialog> {
+  late ArcadiaWorkshopItem _item = widget.initialItem;
+  bool _loadingRemote = false;
+  bool _busyAction = false;
+  bool _showRawContent = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!widget.offlinePreview) {
+      unawaited(_fetchDetail());
+    }
+  }
+
+  Future<void> _fetchDetail() async {
+    setState(() => _loadingRemote = true);
+    try {
+      final res = await TavernApiClient.instance.getJson(
+        '/api/arcadia/workshop/${Uri.encodeComponent(_item.id)}'
+        '?source=${Uri.encodeQueryComponent(widget.source)}'
+        '&scope=${Uri.encodeQueryComponent(_item.scope)}',
+      );
+      if (!mounted) return;
+      if (res['item'] is Map) {
+        final fetched = ArcadiaWorkshopItem.fromJson(
+          Map<String, dynamic>.from(res['item'] as Map),
+        );
+        final merged = _item.owned && !fetched.owned
+            ? fetched.copyWith(owned: true)
+            : fetched;
+        setState(() => _item = merged);
+        widget.onItemRefreshed(merged);
+      }
+    } catch (_) {
+      // 上游无独立详情端点或临时超时时静默保留列表已有完整数据，绝不打断阅读
+    } finally {
+      if (mounted) {
+        setState(() => _loadingRemote = false);
+      }
+    }
+  }
+
+  Widget _buildSectionBlock({
+    required String title,
+    required Widget child,
+    required Color panelBg,
+    required Color borderCol,
+    required Color accentColor,
+  }) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: panelBg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: borderCol),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: accentColor,
+            ),
+          ),
+          const SizedBox(height: 6),
+          child,
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    final sz = MediaQuery.sizeOf(context);
+    final dialogW = math.min(540.0, math.max(260.0, sz.width - 48.0));
+    final maxBodyH = math.min(520.0, math.max(240.0, sz.height * 0.62));
+    final qColor = arcadiaQualityColor(_item.quality);
+    final panelBg = tokens.isDark
+        ? Colors.white.withValues(alpha: 0.04)
+        : Colors.black.withValues(alpha: 0.03);
+    final borderCol = tokens.isDark
+        ? Colors.white.withValues(alpha: 0.09)
+        : Colors.black.withValues(alpha: 0.08);
+
+    final desc = _item.detailDescription;
+    final effects = _item.effectLines;
+    final mechanism = _item.mechanismUsage;
+    final origin = _item.originText;
+    final scenarios = _item.roleplayScenarios;
+    final rawText = _item.displayRawContent;
+    final needCollectFirst = _item.scope == 'workshop' &&
+        _item.pointPrice > 0 &&
+        !_item.owned &&
+        !_item.isMine;
+
+    return AlertDialog(
+      key: const Key('arcadia_workshop_detail_dialog'),
+      backgroundColor: tokens.isDark ? const Color(0xFF151824) : Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: qColor.withValues(alpha: 0.45)),
+      ),
+      titlePadding: const EdgeInsets.fromLTRB(16, 14, 10, 6),
+      contentPadding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      title: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: qColor.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: qColor.withValues(alpha: 0.5)),
+                ),
+                child: Text(
+                  _item.quality,
+                  style: TextStyle(
+                    fontSize: 10.8,
+                    fontWeight: FontWeight.w700,
+                    color: qColor,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _item.name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    color: qColor,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: '关闭详情',
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.close_rounded, size: 18),
+                onPressed: () => Navigator.of(context).pop(),
+              ),
+            ],
+          ),
+          if (_loadingRemote)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: LinearProgressIndicator(
+                minHeight: 2,
+                color: widget.roseColor,
+                backgroundColor: borderCol,
+              ),
+            ),
+        ],
+      ),
+      content: SizedBox(
+        width: dialogW,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxBodyH),
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // 元数据胶囊区
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    _metaPill(
+                      '${_item.productCategory} / ${_item.itemType}',
+                      tokens.secondaryText,
+                      panelBg,
+                      borderCol,
+                    ),
+                    _metaPill(
+                      '作者：${_item.authorName.isEmpty ? '阿卡狄亚工坊' : _item.authorName}',
+                      widget.goldColor,
+                      panelBg,
+                      borderCol,
+                    ),
+                    _metaPill(
+                      '兑换 ${_item.redeemPrice} 狄隆',
+                      widget.goldColor,
+                      panelBg,
+                      borderCol,
+                    ),
+                    _metaPill(
+                      _item.pointPrice > 0
+                          ? '收录 ${_item.pointPrice} 积分'
+                          : '免费收录',
+                      widget.roseColor,
+                      panelBg,
+                      borderCol,
+                    ),
+                    if (_item.worldName.isNotEmpty)
+                      _metaPill(
+                        '来源：${_item.worldName}',
+                        tokens.secondaryText,
+                        panelBg,
+                        borderCol,
+                      ),
+                    if (_item.owned)
+                      _metaPill(
+                        '✓ 已收录兑换权',
+                        const Color(0xFF34D399),
+                        const Color(0xFF34D399).withValues(alpha: 0.12),
+                        const Color(0xFF34D399).withValues(alpha: 0.4),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                // 互动统计条
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 4,
+                  children: [
+                    Text(
+                      '👍 ${_item.likesCount}   👎 ${_item.dislikesCount}',
+                      style: TextStyle(fontSize: 11.2, color: tokens.secondaryText),
+                    ),
+                    if (_item.collectionsCount > 0 || _item.downloadsCount > 0)
+                      Text(
+                        '收录 ${_item.collectionsCount} · 下载 ${_item.downloadsCount}',
+                        style: TextStyle(fontSize: 11.2, color: tokens.secondaryText),
+                      ),
+                  ],
+                ),
+                if (_item.tags.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 5,
+                    runSpacing: 5,
+                    children: _item.tags
+                        .map(
+                          (t) => Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: widget.roseColor.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              '#$t',
+                              style: TextStyle(
+                                fontSize: 10.6,
+                                color: widget.roseColor,
+                              ),
+                            ),
+                          ),
+                        )
+                        .toList(),
+                  ),
+                ],
+                const SizedBox(height: 10),
+                if (desc.isNotEmpty)
+                  _buildSectionBlock(
+                    title: '道具简介与设定',
+                    panelBg: panelBg,
+                    borderCol: borderCol,
+                    accentColor: widget.roseColor,
+                    child: SelectableText(
+                      desc,
+                      style: TextStyle(
+                        fontSize: 12.2,
+                        height: 1.5,
+                        color: tokens.primaryText,
+                      ),
+                    ),
+                  ),
+                if (effects.isNotEmpty)
+                  _buildSectionBlock(
+                    title: '核心效果 (${effects.length})',
+                    panelBg: panelBg,
+                    borderCol: borderCol,
+                    accentColor: qColor,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: effects
+                          .map(
+                            (e) => Padding(
+                              padding: const EdgeInsets.only(bottom: 4),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '• ',
+                                    style: TextStyle(
+                                      fontSize: 12.2,
+                                      fontWeight: FontWeight.w700,
+                                      color: qColor,
+                                    ),
+                                  ),
+                                  Expanded(
+                                    child: SelectableText(
+                                      e,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        height: 1.45,
+                                        color: tokens.primaryText,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          )
+                          .toList(),
+                    ),
+                  ),
+                if (mechanism.isNotEmpty)
+                  _buildSectionBlock(
+                    title: '机制与使用说明',
+                    panelBg: panelBg,
+                    borderCol: borderCol,
+                    accentColor: widget.roseColor,
+                    child: SelectableText(
+                      mechanism,
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.48,
+                        color: tokens.secondaryText,
+                      ),
+                    ),
+                  ),
+                if (origin.isNotEmpty)
+                  _buildSectionBlock(
+                    title: '来历与背景',
+                    panelBg: panelBg,
+                    borderCol: borderCol,
+                    accentColor: widget.goldColor,
+                    child: SelectableText(
+                      origin,
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.48,
+                        color: tokens.secondaryText,
+                      ),
+                    ),
+                  ),
+                if (scenarios.isNotEmpty)
+                  _buildSectionBlock(
+                    title: '剧情演绎参考',
+                    panelBg: panelBg,
+                    borderCol: borderCol,
+                    accentColor: widget.roseColor,
+                    child: SelectableText(
+                      scenarios,
+                      style: TextStyle(
+                        fontSize: 11.8,
+                        height: 1.45,
+                        color: tokens.secondaryText,
+                      ),
+                    ),
+                  ),
+                if (rawText.isNotEmpty)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 4),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: panelBg,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: borderCol),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: InkWell(
+                                onTap: () => setState(
+                                    () => _showRawContent = !_showRawContent),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      _showRawContent
+                                          ? Icons.expand_less_rounded
+                                          : Icons.expand_more_rounded,
+                                      size: 17,
+                                      color: tokens.secondaryText,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      _showRawContent ? '收起完整设定原文' : '展开完整设定原文',
+                                      style: TextStyle(
+                                        fontSize: 11.8,
+                                        fontWeight: FontWeight.w600,
+                                        color: tokens.secondaryText,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            TextButton.icon(
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(horizontal: 6),
+                              ),
+                              onPressed: () {
+                                unawaited(
+                                  Clipboard.setData(ClipboardData(text: rawText)),
+                                );
+                                widget.onCopied();
+                              },
+                              icon: const Icon(Icons.copy_rounded, size: 13),
+                              label: const Text('复制原文', style: TextStyle(fontSize: 11)),
+                            ),
+                          ],
+                        ),
+                        if (_showRawContent) ...[
+                          const SizedBox(height: 6),
+                          SelectableText(
+                            rawText,
+                            style: TextStyle(
+                              fontSize: 11.4,
+                              height: 1.45,
+                              color: tokens.secondaryText,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      actionsPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+      actions: [
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          alignment: WrapAlignment.end,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            TextButton(
+              onPressed: _busyAction
+                  ? null
+                  : () async {
+                      setState(() => _busyAction = true);
+                      final updated = await widget.onVote(_item, 'like');
+                      if (mounted) {
+                        setState(() {
+                          if (updated != null) _item = updated;
+                          _busyAction = false;
+                        });
+                      }
+                    },
+              child: Text(
+                '👍 ${_item.likesCount}',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: _item.myVote == 'like'
+                      ? widget.roseColor
+                      : tokens.secondaryText,
+                ),
+              ),
+            ),
+            TextButton(
+              onPressed: _busyAction
+                  ? null
+                  : () async {
+                      setState(() => _busyAction = true);
+                      final updated = await widget.onVote(_item, 'dislike');
+                      if (mounted) {
+                        setState(() {
+                          if (updated != null) _item = updated;
+                          _busyAction = false;
+                        });
+                      }
+                    },
+              child: Text(
+                '👎 ${_item.dislikesCount}',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: _item.myVote == 'dislike'
+                      ? const Color(0xFFF87171)
+                      : tokens.secondaryText,
+                ),
+              ),
+            ),
+            if (!_item.owned)
+              OutlinedButton(
+                onPressed: _busyAction
+                    ? null
+                    : () async {
+                        setState(() => _busyAction = true);
+                        final updated = await widget.onCollect(_item);
+                        if (mounted) {
+                          setState(() {
+                            if (updated != null) _item = updated;
+                            _busyAction = false;
+                          });
+                        }
+                      },
+                child: Text(
+                  _item.pointPrice > 0 ? '收录 (${_item.pointPrice})' : '免费收录',
+                  style: const TextStyle(fontSize: 11.8),
+                ),
+              ),
+            FilledButton.tonal(
+              onPressed: _busyAction
+                  ? null
+                  : () async {
+                      setState(() => _busyAction = true);
+                      if (needCollectFirst) {
+                        final updated = await widget.onCollect(_item);
+                        if (mounted) {
+                          setState(() {
+                            if (updated != null) _item = updated;
+                            _busyAction = false;
+                          });
+                        }
+                      } else {
+                        await widget.onRedeem(_item);
+                        if (mounted) setState(() => _busyAction = false);
+                      }
+                    },
+              child: Text(
+                needCollectFirst ? '先收录授权' : '兑换进背包',
+                style: const TextStyle(fontSize: 11.8),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _metaPill(String text, Color fg, Color bg, Color border) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: border),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(fontSize: 10.8, fontWeight: FontWeight.w600, color: fg),
+      ),
     );
   }
 }
