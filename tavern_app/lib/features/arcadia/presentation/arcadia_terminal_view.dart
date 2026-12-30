@@ -3174,21 +3174,45 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
         },
       );
       if (!mounted) return;
-      if (res['state'] is Map) {
-        setState(() {
+      final collected = res['collected'] == true;
+      final wbSynced = res['worldbookSynced'] == true;
+      if (collected) {
+        _sessionOwnedWorkshopKeys.add(_workshopOwnedCacheKey(src, it.id));
+      }
+      setState(() {
+        if (res['state'] is Map) {
           _state = ArcadiaSessionState.fromJson(
             Map<String, dynamic>.from(res['state'] as Map),
           );
-          final pts = (res['points'] as num?)?.toInt();
-          if (pts != null) {
-            _profile = src == 'external'
-                ? _profile.copyWith(externalPoints: pts)
-                : _profile.copyWith(points: pts);
-          }
-        });
+        }
+        final pts = (res['points'] as num?)?.toInt();
+        final localPts = (res['localPoints'] as num?)?.toInt();
+        if (pts != null) {
+          _profile = src == 'external'
+              ? _profile.copyWith(
+                  externalPoints: pts,
+                  points: localPts ?? _profile.points,
+                )
+              : _profile.copyWith(points: pts);
+        } else if (localPts != null) {
+          _profile = _profile.copyWith(points: localPts);
+        }
+        if (collected) {
+          _workshopItems = _workshopItems
+              .map((x) => x.id == it.id ? x.copyWith(owned: true) : x)
+              .toList();
+        }
+      });
+      if (_archiveData != null) {
+        unawaited(_loadArchive());
       }
       widget.onStateChanged?.call();
-      _snack('已兑换《${it.name}》并放入「${res['targetCharacterName'] ?? '主角'}」背包！');
+      final targetName = (res['targetCharacterName'] ?? '主角').toString();
+      _snack(
+        wbSynced
+            ? '已兑换《${it.name}》放入「$targetName」背包，并同步至世界书与「世界」词条！'
+            : '已兑换《${it.name}》并放入「$targetName」背包！',
+      );
     } catch (e) {
       _snack('兑换失败：$e', isError: true);
     }
@@ -3203,6 +3227,7 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
         '/api/arcadia/workshop/${Uri.encodeComponent(it.id)}/collect',
         <String, dynamic>{
           'source': src,
+          'characterId': widget.characterId.trim(),
           'free': it.pointPrice == 0,
           'expectedPrice': it.pointPrice,
           'ifUpdatedAt': it.updatedAt,
@@ -3211,12 +3236,19 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
       );
       if (!mounted) return;
       final alreadyOwned = res['alreadyOwned'] == true;
+      final wbSynced = res['worldbookSynced'] == true;
+      final boundToSession = res['boundToSession'] == true;
       final pts = (res['points'] as num?)?.toInt();
       final updatedMap = res['item'] is Map
           ? Map<String, dynamic>.from(res['item'] as Map)
           : null;
       _sessionOwnedWorkshopKeys.add(_workshopOwnedCacheKey(src, it.id));
       setState(() {
+        if (res['state'] is Map) {
+          _state = ArcadiaSessionState.fromJson(
+            Map<String, dynamic>.from(res['state'] as Map),
+          );
+        }
         if (pts != null) {
           _profile = src == 'external'
               ? _profile.copyWith(externalPoints: pts)
@@ -3234,7 +3266,25 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
               .toList();
         }
       });
-      _snack(alreadyOwned ? '你已拥有《${it.name}》兑换权' : '已永久收录《${it.name}》兑换权快照');
+      if (_archiveData != null) {
+        unawaited(_loadArchive());
+      }
+      widget.onStateChanged?.call();
+      if (wbSynced && boundToSession) {
+        _snack(
+          alreadyOwned
+              ? '已同步《${it.name}》至当前角色世界书与「世界」词条'
+              : '已收录《${it.name}》，并同步写入当前角色世界书与「世界」词条！',
+        );
+      } else if (wbSynced) {
+        _snack(
+          alreadyOwned
+              ? '你已拥有《${it.name}》并已同步至「阿卡狄亚终端 · 物品设定集」世界书'
+              : '已永久收录《${it.name}》并写入「阿卡狄亚终端 · 物品设定集」世界书！',
+        );
+      } else {
+        _snack(alreadyOwned ? '你已拥有《${it.name}》兑换权' : '已永久收录《${it.name}》兑换权快照');
+      }
     } catch (e) {
       _snack('收录失败：$e', isError: true);
     } finally {
@@ -3525,6 +3575,74 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
 
   // ─────────────── 3. 人物页（完整 7 大模块：概览/技能/效果/身体/关系/纹身/改造 + 分组人物列表） ───────────────
 
+  (List<ArcadiaRoleCharacter>, String) _applyCharacterRoleChange(
+    List<ArcadiaRoleCharacter> existing,
+    ArcadiaRoleCharacter target, {
+    bool isNew = false,
+  }) {
+    final prev = existing.where((x) => x.id == target.id).firstOrNull;
+    final promotedToProtag = target.role == 'protagonist' &&
+        (isNew || prev == null || prev.role != 'protagonist');
+    final demotedFromProtag = !isNew &&
+        prev != null &&
+        prev.role == 'protagonist' &&
+        target.role != 'protagonist';
+
+    final list = <ArcadiaRoleCharacter>[];
+    final demotedOldNames = <String>[];
+    for (final c in existing) {
+      if (c.id == target.id) {
+        continue;
+      }
+      if (target.role == 'protagonist' && c.role == 'protagonist') {
+        demotedOldNames.add(c.name);
+        list.add(
+          c.copyWith(
+            role: 'major',
+            relation: c.relation.trim() == '本人' ? '剧情人物' : c.relation,
+          ),
+        );
+      } else {
+        list.add(c);
+      }
+    }
+
+    final finalTarget = target.role == 'protagonist'
+        ? target.copyWith(
+            locked: true,
+            relation: target.relation.trim().isEmpty ||
+                    target.relation.trim() == '剧情人物'
+                ? '本人'
+                : target.relation,
+          )
+        : target;
+
+    if (finalTarget.role == 'protagonist') {
+      list.insert(0, finalTarget);
+    } else if (isNew) {
+      list.add(finalTarget);
+    } else {
+      final oldIdx = existing.indexWhere((x) => x.id == target.id);
+      final insertAt =
+          (oldIdx >= 0 && oldIdx <= list.length) ? oldIdx : list.length;
+      list.insert(insertAt, finalTarget);
+    }
+
+    String toast;
+    if (promotedToProtag) {
+      toast = demotedOldNames.isNotEmpty
+          ? '已将「${finalTarget.name}」设为唯一主角（原主角「${demotedOldNames.join('、')}」已转为重要角色）'
+          : '已将「${finalTarget.name}」设为唯一主角并锁定身份';
+    } else if (demotedFromProtag) {
+      toast = '已将「${finalTarget.name}」调整为配角，可在人物列表指定新的唯一主角';
+    } else if (isNew) {
+      toast = '已登记人物「${finalTarget.name}」';
+    } else {
+      toast = '已更新人物「${finalTarget.name}」档案';
+    }
+    return (list, toast);
+  }
+
   Widget _buildCharactersTab(
     BuildContext context,
     Color panelBg,
@@ -3541,13 +3659,16 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
         _state = _state.copyWith(selectedCharacterId: cid);
       }),
       onUpdateCharacter: (updated) {
-        final nextChars = _state.characters
-            .map((x) => x.id == updated.id ? updated : x)
-            .toList();
+        final (nextChars, toast) =
+            _applyCharacterRoleChange(_state.characters, updated);
         unawaited(
           _persistState(
-            _state.copyWith(enabled: true, characters: nextChars),
-            toast: '已更新人物「${updated.name}」档案',
+            _state.copyWith(
+              enabled: true,
+              selectedCharacterId: updated.id,
+              characters: nextChars,
+            ),
+            toast: toast,
           ),
         );
       },
@@ -3585,17 +3706,16 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
       ),
     );
     if (!mounted || added == null) return;
+    final (nextChars, toast) =
+        _applyCharacterRoleChange(_state.characters, added, isNew: true);
     unawaited(
       _persistState(
         _state.copyWith(
           enabled: true,
           selectedCharacterId: added.id,
-          characters: <ArcadiaRoleCharacter>[
-            ..._state.characters,
-            added,
-          ],
+          characters: nextChars,
         ),
-        toast: '已登记人物「${added.name}」',
+        toast: toast,
       ),
     );
   }
@@ -4171,26 +4291,63 @@ class _ArcadiaTerminalViewState extends State<ArcadiaTerminalView> {
             style: TextStyle(fontSize: 11.5, color: tokens.secondaryText),
           )
         else ...[
-          ...licenses.take(10).map((lic) {
-            final m = lic is Map ? lic : const {};
+          ...licenses.take(20).map((lic) {
+            final m = lic is Map ? Map<String, dynamic>.from(lic) : <String, dynamic>{};
+            final licItem = ArcadiaWorkshopItem(
+              id: (m['entryId'] ?? m['id'] ?? '').toString(),
+              name: (m['name'] ?? '兑换权快照').toString(),
+              source: (m['source'] ?? 'local').toString(),
+              authorName: (m['authorName'] ?? '').toString(),
+              productCategory: (m['category'] ?? '道具').toString(),
+              itemType: (m['itemType'] ?? '特殊道具').toString(),
+              quality: (m['quality'] ?? '普通').toString(),
+              pointPrice: (m['pointPrice'] as num?)?.toInt() ?? 0,
+              redeemPrice: (m['redeemPrice'] as num?)?.toInt() ?? 0,
+              worldName: (m['worldName'] ?? '阿卡狄亚').toString(),
+              summary: (m['summary'] ?? '').toString(),
+              rawContent: (m['rawContent'] ?? '').toString(),
+              owned: true,
+              package: m['snapshot'] is Map
+                  ? Map<String, dynamic>.from(m['snapshot'] as Map)
+                  : const <String, dynamic>{},
+            );
             return ListTile(
               dense: true,
               contentPadding: EdgeInsets.zero,
               leading: Icon(Icons.verified_outlined, size: 16, color: _gold),
+              onTap: licItem.id.isNotEmpty
+                  ? () => unawaited(_openWorkshopItemDetail(licItem))
+                  : null,
               title: Text(
-                (m['name'] ?? '兑换权快照').toString(),
+                licItem.name,
                 style: const TextStyle(fontSize: 12),
               ),
               subtitle: Text(
                 [
-                  if ((m['source'] ?? '').toString() == 'external') '原插件服',
-                  (m['quality'] ?? '普通').toString(),
-                  if ((m['category'] ?? '').toString().trim().isNotEmpty)
-                    (m['category'] ?? '').toString().trim(),
-                  '兑换 ${m['redeemPrice'] ?? 0} 狄隆',
+                  if (licItem.source == 'external') '原插件服',
+                  licItem.quality,
+                  if (licItem.productCategory.trim().isNotEmpty)
+                    licItem.productCategory.trim(),
+                  '兑换 ${licItem.redeemPrice} 狄隆',
                 ].join(' · '),
                 style: TextStyle(fontSize: 10.8, color: tokens.secondaryText),
               ),
+              trailing: licItem.id.isNotEmpty
+                  ? FilledButton.tonal(
+                      style: FilledButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2,
+                        ),
+                      ),
+                      onPressed: () => unawaited(_redeemItemToBag(licItem)),
+                      child: const Text(
+                        '兑换入袋',
+                        style: TextStyle(fontSize: 10.6),
+                      ),
+                    )
+                  : null,
             );
           }),
           ...favorites.take(8).map((fav) {
@@ -5357,12 +5514,42 @@ class _ArcadiaAddCharacterDialogState
             const SizedBox(height: 8),
             DropdownButtonFormField<String>(
               initialValue: _role,
+              isExpanded: true,
               isDense: true,
-              decoration: const InputDecoration(labelText: '分组'),
+              decoration: const InputDecoration(labelText: '角色定位（主角/配角）'),
               items: const [
-                DropdownMenuItem(value: 'favorite', child: Text('收藏角色')),
-                DropdownMenuItem(value: 'major', child: Text('重要角色')),
-                DropdownMenuItem(value: 'minor', child: Text('次要角色')),
+                DropdownMenuItem(
+                  value: 'protagonist',
+                  child: Text(
+                    '主角（设为唯一主角）',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                DropdownMenuItem(
+                  value: 'favorite',
+                  child: Text(
+                    '收藏角色（核心配角）',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                DropdownMenuItem(
+                  value: 'major',
+                  child: Text(
+                    '重要角色（主要配角）',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                DropdownMenuItem(
+                  value: 'minor',
+                  child: Text(
+                    '次要角色（普通配角）',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
               ],
               onChanged: (v) {
                 if (v != null) setState(() => _role = v);

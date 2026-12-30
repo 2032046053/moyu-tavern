@@ -2107,21 +2107,37 @@ def hydrate_arcadia_state_from_database(
     removed_non_person_count = 0
     removed_non_person_names_lower: Set[str] = set()
     demoted_to_lore: List[Tuple[str, str, str]] = []
-    protag_seen = False
-    for c in chars:
+    # 若玩家已明确指定某个角色为 role="protagonist"（例如手动将配角提为主角、原 char_protagonist 降为配角），
+    # 严格以显式 role="protagonist" 为准（优先锁定项），绝不再因为旧 id=="char_protagonist" 强行翻盘！
+    explicit_protag_idx: Optional[int] = None
+    for i, c in enumerate(chars):
+        if c.get("role") == "protagonist" and c.get("locked"):
+            explicit_protag_idx = i
+            break
+    if explicit_protag_idx is None:
+        for i, c in enumerate(chars):
+            if c.get("role") == "protagonist":
+                explicit_protag_idx = i
+                break
+    if explicit_protag_idx is None:
+        for i, c in enumerate(chars):
+            if c.get("id") == "char_protagonist":
+                explicit_protag_idx = i
+                break
+
+    for i, c in enumerate(chars):
         cname = str(c.get("name") or "").strip()
-        is_protag = c.get("role") == "protagonist" or c.get("id") == "char_protagonist"
-        if is_protag and not protag_seen:
-            protag_seen = True
+        is_protag = explicit_protag_idx is not None and i == explicit_protag_idx
+        if is_protag:
             c["role"] = "protagonist"
             is_generic_slot = bool(re.fullmatch(r"(?:角色|人物|NPC|char(?:acter)?)\s*\d+", cname, re.IGNORECASE))
-            if (is_placeholder_user_name(cname) or is_generic_slot) and protagonist_name and not is_placeholder_user_name(protagonist_name):
+            if (is_placeholder_user_name(cname) or is_generic_slot) and not c.get("locked") and protagonist_name and not is_placeholder_user_name(protagonist_name):
                 c["name"] = protagonist_name
             c["title"] = clean_card_generator_noise(c.get("title") or "") or "主角"
             c["bio"] = clean_card_generator_noise(c.get("bio") or "", preserve_newlines=True)
-            cleaned_chars.append(c)
+            cleaned_chars.insert(0, c)
             continue
-        elif is_protag and protag_seen:
+        elif c.get("role") == "protagonist":
             # 防止老存档中残留多个 protagonist 互相冲突
             c["role"] = "major"
 

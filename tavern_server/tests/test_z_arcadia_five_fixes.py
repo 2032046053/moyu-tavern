@@ -693,7 +693,7 @@ async def test_arcadia_external_collect_persists_across_reload_and_archive(monke
                 },
             }
         if path == "/api/health":
-            return {"ok": True, "status": 200, "data": {"ok": True}}
+            return {"ok": True, "status": 200, "data": {"ok": True, "service": "arcadia-item-workshop-v2", "version": "2.24.0"}}
         if path == "/api/auth/me":
             uname = "other_user" if token == "tok_other_user" else "sssss"
             return {"ok": True, "status": 200, "data": {"user": {"id": f"u_{uname}", "username": uname, "points": 0}}}
@@ -1554,6 +1554,415 @@ async def test_arcadia_workshop_item_detail_external_and_local(monkeypatch):
         assert loc_det.status_code == 200
         assert loc_det.json()["item"]["id"] == first_local_id
         assert loc_det.json()["source"] == "local"
+
+
+@pytest.mark.asyncio
+async def test_arcadia_external_v1_redeem_fallback_and_collect_real_worldbook_effect(monkeypatch):
+    """回归：精准复现客户在原插件服 v1（http://154.36.164.139:8787，arcadia-item-workshop 0.1.0）的两大问题：
+    1. 点「兑换进背包」原服无 `/api/auth/redeem` 返回 404「接口不存在」-> 自动走 v1 兼容兑换链路：
+       - 免费商品（redeemPrice=0）0 扣款直接入角色背包、写入并绑定世界书「阿卡狄亚终端 · 物品设定集」、同步「世界」词条并标为已收录；
+       - 收费商品（redeemPrice=60）在 v1 无积分体系时原子扣减终端本地狄隆余额（余额不足报 402 防白嫖）；
+       - v2 原服返回 401/402 时严格原样拦截绝不绕过；v2 原服遗留免费 XML 商品报 409 时允许平滑入袋。
+    2. 点「免费收录」不再“显示成功但不生效”：
+       - v1 `/collect` 返回 404「接口不存在」时回退 `/download`；
+       - 同步编译写入世界书「阿卡狄亚终端 · 物品设定集」并自动绑定启用到当前角色会话；
+       - 同步写入会话 `state.world.loreEntries`（「世界」页签立即可见）；
+       - 刷新工坊列表保持 `owned=True`，档案页可见完整 `rawContent` 与 `snapshot`。
+    """
+    uid, headers, char_id = _seed_vtb_auction_scenario("ext_v1_redeem_collect")
+
+    v1_needle_content = (
+        "<Item_Name>\n物品名称：子弹时间·思维高潮针剂\n</Item_Name>\n"
+        "<Item_Data>\n品质：史诗\n透明安瓿瓶装的高纯度神经加速药剂\n</Item_Data>\n"
+        "<Core_Effects>\n- 神经反应速度提升至常人 5 倍\n- 短暂进入绝对专注状态\n</Core_Effects>\n"
+        "<Mechanism_Usage>\n静脉或肌肉注射后 3 秒内起效，持续 180 秒。\n</Mechanism_Usage>\n"
+        "<Trigger_Keywords>\n时间超维针, 子弹时间针剂\n</Trigger_Keywords>\n"
+        "<Origin>\n阿卡狄亚黑市生物实验室\n</Origin>"
+    )
+    v1_items = [
+        {
+            "id": "v1_needle_free",
+            "name": "药品：时间超维针",
+            "authorName": "q374735513",
+            "category": "药品",
+            "content": v1_needle_content,
+        },
+        {
+            "id": "v1_priced_item",
+            "name": "药品：肉体缩小针",
+            "authorName": "q374735513",
+            "category": "药品",
+            "content": "<Item_Name>\n肉体缩小针剂\n</Item_Name>\n<Item_Data>\n短暂缩小型药剂\n</Item_Data>\n<Price>\n60\n</Price>",
+        },
+    ]
+    redeem_mode = {"mode": "v1_404"}
+    download_hits: list[str] = []
+
+    async def _fake_proxy(*, base_url, path, method="GET", token="", body=None):
+        if path == "/api/auth/login":
+            return {"ok": True, "status": 200, "data": {"token": "tok_v1_user", "user": {"username": "sssss", "points": 0}}}
+        if path == "/api/health":
+            if redeem_mode["mode"].startswith("v2_"):
+                return {"ok": True, "status": 200, "data": {"ok": True, "service": "arcadia-item-workshop-v2", "version": "2.24.0"}}
+            return {"ok": True, "status": 200, "data": {"ok": True, "service": "arcadia-item-workshop", "version": "0.1.0"}}
+        if path == "/api/auth/me":
+            return {"ok": True, "status": 200, "data": {"user": {"username": "sssss", "points": 0}}}
+        if path == "/api/auth/points":
+            return {"ok": False, "status": 404, "data": {"error": "接口不存在"}}
+        if path.startswith("/api/archive"):
+            return {"ok": False, "status": 404, "data": {"error": "接口不存在"}}
+        if path.startswith("/api/default-items"):
+            return {"ok": False, "status": 404, "data": {"error": "接口不存在"}}
+        if path.startswith("/api/worldbook/workshop") and method == "GET":
+            return {"ok": True, "status": 200, "data": {"items": v1_items, "total": len(v1_items)}}
+        if path.endswith("/collect") and method == "POST":
+            return {"ok": False, "status": 404, "data": {"error": "接口不存在"}}
+        if path.endswith("/download") and method == "POST":
+            download_hits.append(path)
+            return {"ok": True, "status": 200, "data": {"ok": True, "item": v1_items[0]}}
+        if path == "/api/auth/redeem" and method == "POST":
+            if redeem_mode["mode"] == "v1_404":
+                return {"ok": False, "status": 404, "data": {"error": "接口不存在"}}
+            if redeem_mode["mode"] == "v2_402":
+                return {"ok": False, "status": 402, "data": {"error": "积分不足"}}
+            if redeem_mode["mode"] == "v2_409":
+                return {"ok": False, "status": 409, "data": {"error": "找不到主线道具或本人的兑换权"}}
+        return {"ok": False, "status": 404, "data": {"error": "接口不存在"}}
+
+    monkeypatch.setattr(arcadia_service, "proxy_external_arcadia_request", _fake_proxy)
+    monkeypatch.setattr("app.api.arcadia_routes.proxy_external_arcadia_request", _fake_proxy)
+    monkeypatch.setattr(arcadia_service, "validate_public_arcadia_server_url", lambda u: u.strip().rstrip("/"))
+
+    from sqlalchemy import select
+    from app.models.entities import ArcadiaUserAccount, WorldbookPackage
+
+    with SessionLocal() as db:
+        acc = db.get(ArcadiaUserAccount, uid)
+        if acc is None:
+            acc = ArcadiaUserAccount(user_id=uid, dilong_points=100)
+            db.add(acc)
+        else:
+            acc.dilong_points = 100
+        db.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        lg = await client.post(
+            "/api/arcadia/external/login",
+            headers=headers,
+            json={"serverUrl": "http://154.36.164.139:8787", "username": "sssss", "password": "Password123!"},
+        )
+        assert lg.status_code == 200, lg.text
+
+        # 拉取列表拿到标准化快照
+        ls = await client.get("/api/arcadia/workshop?source=external", headers=headers)
+        assert ls.status_code == 200, ls.text
+        items_by_id = {x["id"]: x for x in ls.json()["items"]}
+        needle = items_by_id["v1_needle_free"]
+        priced = items_by_id["v1_priced_item"]
+        assert needle["redeemPrice"] == 0
+        assert priced["redeemPrice"] == 60
+
+        # 1. 收录 v1 免费商品（传 characterId）-> 必须真正写入世界书、绑定到当前会话、写入 state.world.loreEntries
+        c_res = await client.post(
+            "/api/arcadia/workshop/v1_needle_free/collect",
+            headers=headers,
+            json={
+                "source": "external",
+                "characterId": char_id,
+                "free": True,
+                "expectedPrice": 0,
+                "externalItem": needle,
+            },
+        )
+        assert c_res.status_code == 200, c_res.text
+        c_body = c_res.json()
+        assert c_body["owned"] is True
+        assert c_body["worldbookSynced"] is True
+        assert c_body["boundToSession"] is True
+        lore_titles = [e["title"] for e in c_body["state"]["world"]["loreEntries"]]
+        assert "药品：时间超维针" in lore_titles
+
+        # 核验数据库真实世界书条目与会话绑定
+        with SessionLocal() as db:
+            wb = db.scalar(
+                select(WorldbookPackage).where(
+                    WorldbookPackage.creator_id == uid,
+                    WorldbookPackage.title == "阿卡狄亚终端 · 物品设定集",
+                )
+            )
+            assert wb is not None
+            wb_entries = json.loads(wb.entries_json or "[]")
+            hit_entry = next((e for e in wb_entries if e.get("title") == "药品：时间超维针"), None)
+            assert hit_entry is not None
+            assert "神经反应速度提升至常人 5 倍" in hit_entry["content"]
+            assert "静脉或肌肉注射" in hit_entry["content"]
+            assert any("时间超维针" in kw for kw in hit_entry["keywords"])
+
+            sess = db.scalar(
+                select(ChatSession).where(ChatSession.user_id == uid, ChatSession.character_id == char_id)
+            )
+            assert sess is not None
+            bound_wbs = json.loads(sess.bound_worldbooks_json or "[]")
+            assert any(b.get("worldbookId") == wb.id and b.get("enabled") is True for b in bound_wbs)
+
+        # 刷新列表确认永久保持已收录，且档案页包含完整 rawContent
+        ls_after = await client.get("/api/arcadia/workshop?source=external", headers=headers)
+        assert {x["id"]: x["owned"] for x in ls_after.json()["items"]}["v1_needle_free"] is True
+        arc_res = await client.get(f"/api/arcadia/archive?characterId={char_id}", headers=headers)
+        lic_hit = next((x for x in arc_res.json()["licenses"] if x["entryId"] == "v1_needle_free"), None)
+        assert lic_hit is not None and "<Core_Effects>" in lic_hit["rawContent"]
+
+        # 2. v1 原服「兑换进背包」（免费商品 redeemPrice=0）：/api/auth/redeem 返回 404 不再报错，成功入袋！
+        r_free = await client.post(
+            "/api/arcadia/workshop/v1_needle_free/redeem-to-bag",
+            headers=headers,
+            json={
+                "characterId": char_id,
+                "source": "external",
+                "externalItem": needle,
+            },
+        )
+        assert r_free.status_code == 200, r_free.text
+        rf_body = r_free.json()
+        assert rf_body["compatMode"] == "v1_fallback"
+        assert rf_body["addedItem"]["name"] == "药品：时间超维针"
+        assert any("神经反应速度" in ef for ef in rf_body["addedItem"]["effects"])
+        assert rf_body["worldbookSynced"] is True
+        bag_names = [it["name"] for it in rf_body["state"]["characters"][0]["items"]]
+        assert "药品：时间超维针" in bag_names
+
+        # 3. v1 原服收费商品（redeemPrice=60）：扣本地狄隆 100 -> 40；第二次余额 40 < 60 报 402 防白嫖
+        r_paid1 = await client.post(
+            "/api/arcadia/workshop/v1_priced_item/redeem-to-bag",
+            headers=headers,
+            json={"characterId": char_id, "source": "external", "externalItem": priced},
+        )
+        assert r_paid1.status_code == 200, r_paid1.text
+        assert r_paid1.json()["localPoints"] == 40
+        assert r_paid1.json()["localPointsDeducted"] is True
+
+        r_paid2 = await client.post(
+            "/api/arcadia/workshop/v1_priced_item/redeem-to-bag",
+            headers=headers,
+            json={"characterId": char_id, "source": "external", "externalItem": priced},
+        )
+        assert r_paid2.status_code == 402
+
+        # 4. v2 原服明确报 402 积分不足时严格拦下，绝不绕过；v2 遗留免费商品报 409 时平滑兼容放行
+        redeem_mode["mode"] = "v2_402"
+        lg_v2 = await client.post(
+            "/api/arcadia/external/login",
+            headers=headers,
+            json={"serverUrl": "http://154.36.164.139:9191", "username": "sssss", "password": "Password123!"},
+        )
+        assert lg_v2.status_code == 200
+        r_v2_402 = await client.post(
+            "/api/arcadia/workshop/v1_priced_item/redeem-to-bag",
+            headers=headers,
+            json={"characterId": char_id, "source": "external", "externalItem": priced},
+        )
+        assert r_v2_402.status_code == 402
+
+        redeem_mode["mode"] = "v2_409"
+        r_v2_409_free = await client.post(
+            "/api/arcadia/workshop/v1_needle_free/redeem-to-bag",
+            headers=headers,
+            json={"characterId": char_id, "source": "external", "externalItem": needle},
+        )
+        assert r_v2_409_free.status_code == 200, r_v2_409_free.text
+        assert r_v2_409_free.json()["compatMode"] == "v2_legacy_free"
+
+
+@pytest.mark.asyncio
+async def test_arcadia_v1_never_triggers_accidental_empty_item_upload(monkeypatch):
+    """回归：复现原插件服 v1（0.1.0，server.js:433 无 parts.length===3 校验）的惊天陷阱：
+    向 v1 原服发送 POST .../collect 或 POST .../dislike 会被 v1 当成新建工坊道具，在公服凭空上架「未命名道具（作者: sssss）」！
+    验证：
+    1. 连接到 v1 原服后，收录绝不发送 `/collect`（直走 `/download`），点踩绝不发送 `/dislike`（返回 400 提示），公服空道具新增数为 0；
+    2. 双重保险：即便在 v2 模式下某魔改服意外把 `/collect` 当建单返回了 201 空壳条目，后端自动 DELETE 清理该误建条目并回退 `/download`！
+    """
+    _, headers, char_id = _seed_vtb_auction_scenario("ext_v1_no_ghost_upload")
+    ghost_created: list[str] = []
+    deleted_ids: list[str] = []
+    called_paths: list[tuple[str, str]] = []
+    server_proto = {"version": "0.1.0", "service": "arcadia-item-workshop"}
+
+    async def _fake_proxy(*, base_url, path, method="GET", token="", body=None):
+        called_paths.append((method, path))
+        if path == "/api/auth/login":
+            return {"ok": True, "status": 200, "data": {"token": "tok_v1_guard", "user": {"username": "sssss", "points": 0}}}
+        if path == "/api/health":
+            return {"ok": True, "status": 200, "data": {"ok": True, "service": server_proto["service"], "version": server_proto["version"]}}
+        if path == "/api/auth/me":
+            return {"ok": True, "status": 200, "data": {"user": {"username": "sssss", "points": 0}}}
+        if path.endswith("/download") and method == "POST":
+            return {"ok": True, "status": 200, "data": {"ok": True, "item": {"id": "itm_real_1", "name": "药品：时间超维针"}}}
+        if path.endswith("/like") and method == "POST":
+            return {"ok": True, "status": 200, "data": {"item": {"id": "itm_real_1", "name": "药品：时间超维针", "likeCount": 4}}}
+        if method == "DELETE" and path.startswith("/api/worldbook/workshop/"):
+            deleted_ids.append(path.rsplit("/", 1)[-1])
+            return {"ok": True, "status": 200, "data": {"ok": True}}
+        # 模拟 v1 server.js:433 的致命行为：任何未知 POST /api/worldbook/workshop/... 都返回 201 创建空壳「未命名道具」！
+        if method == "POST" and path.startswith("/api/worldbook/workshop/"):
+            gid = f"ghost_{len(ghost_created) + 1}"
+            ghost_created.append(gid)
+            return {
+                "ok": True,
+                "status": 201,
+                "data": {"item": {"id": gid, "name": "", "content": "", "category": "商品", "authorName": "sssss"}},
+            }
+        return {"ok": True, "status": 200, "data": {"items": []}}
+
+    monkeypatch.setattr(arcadia_service, "proxy_external_arcadia_request", _fake_proxy)
+    monkeypatch.setattr("app.api.arcadia_routes.proxy_external_arcadia_request", _fake_proxy)
+    monkeypatch.setattr(arcadia_service, "validate_public_arcadia_server_url", lambda u: u.strip().rstrip("/"))
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        lg = await client.post(
+            "/api/arcadia/external/login",
+            headers=headers,
+            json={"serverUrl": "http://154.36.164.139:8787", "username": "sssss", "password": "Password123!"},
+        )
+        assert lg.status_code == 200
+
+        # 1. v1 收录：严禁发 /collect，直走 /download，0 误建空道具
+        c_res = await client.post(
+            "/api/arcadia/workshop/itm_real_1/collect",
+            headers=headers,
+            json={
+                "source": "external",
+                "characterId": char_id,
+                "free": True,
+                "expectedPrice": 0,
+                "externalItem": {"id": "itm_real_1", "name": "药品：时间超维针"},
+            },
+        )
+        assert c_res.status_code == 200, c_res.text
+        assert ghost_created == [], f"v1 收录绝不能触发误建空道具：{called_paths}"
+        assert any(m == "POST" and p.endswith("/download") for m, p in called_paths)
+        assert not any(p.endswith("/collect") for _, p in called_paths)
+
+        # 2. v1 点踩：严禁发 /dislike，直接拦截报 400，0 误建空道具
+        v_dis = await client.post(
+            "/api/arcadia/workshop/itm_real_1/vote?vote=dislike&source=external",
+            headers=headers,
+        )
+        assert v_dis.status_code == 400
+        assert "暂不支持点踩" in v_dis.json()["detail"]
+        assert ghost_created == []
+        assert not any(p.endswith("/dislike") for _, p in called_paths)
+
+        # 3. v1 点赞：正常放行
+        v_like = await client.post(
+            "/api/arcadia/workshop/itm_real_1/vote?vote=like&source=external",
+            headers=headers,
+        )
+        assert v_like.status_code == 200
+
+        # 4. 双重保险：即便某伪装 v2 魔改服对 /collect 返回了 201 空壳条目，后端必须自动 DELETE 清理并回退 /download
+        server_proto.update({"service": "arcadia-item-workshop-v2", "version": "2.24.0"})
+        lg2 = await client.post(
+            "/api/arcadia/external/login",
+            headers=headers,
+            json={"serverUrl": "http://154.36.164.139:8788", "username": "sssss", "password": "Password123!"},
+        )
+        assert lg2.status_code == 200
+        c_v2_buggy = await client.post(
+            "/api/arcadia/workshop/itm_real_1/collect",
+            headers=headers,
+            json={
+                "source": "external",
+                "characterId": char_id,
+                "free": True,
+                "expectedPrice": 0,
+                "externalItem": {"id": "itm_real_1", "name": "药品：时间超维针"},
+            },
+        )
+        assert c_v2_buggy.status_code == 200, c_v2_buggy.text
+        assert ghost_created == ["ghost_1"]
+        assert deleted_ids == ["ghost_1"], "误建空壳条目必须被自动 DELETE 清理！"
+
+
+@pytest.mark.asyncio
+async def test_arcadia_manual_protagonist_and_supporting_role_switch_persists_across_sync():
+    """回归：用户手动修改主角与配角定位后：
+    1. 唯一主角自动置顶并把原主角降级为重要角色（保留原主角背包/属性不丢数据）；
+    2. 自动将新主角写入记忆库 identityProfiles.playerAliases，旧主角移入 npcAliases；
+    3. 后续执行「数据库拉取」（sync-from-db）与「bootstrap」时，旧 id=='char_protagonist' 绝不会反客为主翻盘！
+    """
+    uid, headers, char_id = _seed_vtb_auction_scenario("manual_protag_switch")
+    from sqlalchemy import select
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. 先构造一个“主角/配角混乱”的存档：char_protagonist 错写成 奶绿，真正主角 小糖 错放成 major
+        boot = await client.get(f"/api/arcadia/bootstrap?characterId={char_id}", headers=headers)
+        assert boot.status_code == 200
+        st = boot.json()["state"]
+        st["characters"] = [
+            {
+                "id": "char_protagonist",
+                "name": "奶绿",
+                "role": "protagonist",
+                "relation": "本人",
+                "items": [{"id": "itm_flower", "name": "花店钥匙", "quantity": 1}],
+                "locked": False,
+            },
+            {
+                "id": "char_xiaotang",
+                "name": "小糖",
+                "role": "major",
+                "relation": "剧情人物",
+                "items": [{"id": "itm_ring", "name": "分离环", "quantity": 1}],
+                "locked": False,
+            },
+        ]
+        s0 = await client.put(f"/api/arcadia/session/{char_id}/state", headers=headers, json={"state": st})
+        assert s0.status_code == 200
+
+        # 2. 用户手动将 小糖 设为唯一主角（即使前端只改了 小糖 的 role='protagonist'，后端也自动把旧主角 奶绿 降级为 major）
+        cur_st = s0.json()["state"]
+        for c in cur_st["characters"]:
+            if c["id"] == "char_xiaotang":
+                c["role"] = "protagonist"
+                c["locked"] = True
+        s1 = await client.put(f"/api/arcadia/session/{char_id}/state", headers=headers, json={"state": cur_st})
+        assert s1.status_code == 200, s1.text
+        chars1 = s1.json()["state"]["characters"]
+        assert chars1[0]["id"] == "char_xiaotang" and chars1[0]["role"] == "protagonist"
+        protags = [c for c in chars1 if c["role"] == "protagonist"]
+        assert len(protags) == 1
+        nailv = next(c for c in chars1 if c["id"] == "char_protagonist")
+        assert nailv["role"] == "major"
+        assert nailv["relation"] != "本人"
+        assert any(it["name"] == "花店钥匙" for it in nailv["items"])
+
+        # 3. 验证记忆库 identityProfiles 已同步记住 小糖 为主角、奶绿 为配角
+        with SessionLocal() as db:
+            sess = db.scalar(
+                select(ChatSession).where(ChatSession.user_id == uid, ChatSession.character_id == char_id)
+            )
+            assert sess is not None
+            mem_cfg = json.loads(sess.memory_db_json or "{}")
+            id_prof = mem_cfg.get("identityProfiles") or {}
+            assert id_prof.get("playerAliases", [None])[0] == "小糖"
+            assert "奶绿" in (id_prof.get("npcAliases") or [])
+
+        # 4. 触发全量数据库拉取 sync-from-db 与重新打开 bootstrap -> 小糖 必须稳坐唯一主角，奶绿绝不翻盘！
+        sync_res = await client.post(
+            f"/api/arcadia/session/{char_id}/sync-from-db?forceRefresh=true",
+            headers=headers,
+        )
+        assert sync_res.status_code == 200, sync_res.text
+        chars_synced = sync_res.json()["state"]["characters"]
+        assert chars_synced[0]["name"] == "小糖" and chars_synced[0]["role"] == "protagonist"
+        assert len([c for c in chars_synced if c["role"] == "protagonist"]) == 1
+        nailv_after = next(c for c in chars_synced if c["name"] == "奶绿")
+        assert nailv_after["role"] != "protagonist"
+
+
 
 
 

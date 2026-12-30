@@ -218,10 +218,14 @@ class _ArcadiaCharacterDetailPanelState
                         ),
                         if (selected != null) ...[
                           const SizedBox(height: 8),
-                          // 人物姓名与角色标牌（对齐图 1 头部）
-                          Row(
+                          // 人物姓名与角色标牌（点击标牌或「设为主角」可直接手动修正主/配角定位，窄栏自动换行零溢出）
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
-                              Flexible(
+                              ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 200),
                                 child: Text(
                                   selected.name,
                                   maxLines: 1,
@@ -233,29 +237,165 @@ class _ArcadiaCharacterDetailPanelState
                                   ),
                                 ),
                               ),
-                              const SizedBox(width: 7),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 7, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: widget.roseColor.withValues(alpha: 0.16),
-                                  borderRadius: BorderRadius.circular(999),
-                                  border: Border.all(
-                                    color:
-                                        widget.roseColor.withValues(alpha: 0.4),
+                              PopupMenuButton<String>(
+                                key: const Key('arcadia_char_role_switcher'),
+                                tooltip: '点击手动切换主角/配角定位',
+                                padding: EdgeInsets.zero,
+                                onSelected: (newRole) {
+                                  if (newRole == selected.role) return;
+                                  widget.onUpdateCharacter(
+                                    selected.copyWith(
+                                      role: newRole,
+                                      locked: newRole == 'protagonist'
+                                          ? true
+                                          : selected.locked,
+                                    ),
+                                  );
+                                },
+                                itemBuilder: (_) => [
+                                  PopupMenuItem<String>(
+                                    value: 'protagonist',
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          Icons.workspace_premium_rounded,
+                                          size: 16,
+                                          color: widget.goldColor,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        const Text(
+                                          '设为唯一主角',
+                                          style: TextStyle(fontSize: 12.5),
+                                        ),
+                                      ],
+                                    ),
                                   ),
-                                ),
-                                child: Text(
-                                  _roleLabel(selected.role),
-                                  style: TextStyle(
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: widget.roseColor,
+                                  PopupMenuItem<String>(
+                                    value: 'favorite',
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          Icons.star_rounded,
+                                          size: 16,
+                                          color: widget.roseColor,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        const Text(
+                                          '收藏角色（核心配角）',
+                                          style: TextStyle(fontSize: 12.5),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const PopupMenuItem<String>(
+                                    value: 'major',
+                                    child: Row(
+                                      children: [
+                                        Icon(Icons.person_rounded, size: 16),
+                                        SizedBox(width: 8),
+                                        Text(
+                                          '重要角色（主要配角）',
+                                          style: TextStyle(fontSize: 12.5),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const PopupMenuItem<String>(
+                                    value: 'minor',
+                                    child: Row(
+                                      children: [
+                                        Icon(Icons.person_outline_rounded,
+                                            size: 16),
+                                        SizedBox(width: 8),
+                                        Text(
+                                          '次要角色（普通配角）',
+                                          style: TextStyle(fontSize: 12.5),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 2.5),
+                                  decoration: BoxDecoration(
+                                    color: selected.role == 'protagonist'
+                                        ? widget.goldColor
+                                            .withValues(alpha: 0.18)
+                                        : widget.roseColor
+                                            .withValues(alpha: 0.16),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                      color: selected.role == 'protagonist'
+                                          ? widget.goldColor
+                                              .withValues(alpha: 0.55)
+                                          : widget.roseColor
+                                              .withValues(alpha: 0.4),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        _roleLabel(selected.role),
+                                        style: TextStyle(
+                                          fontSize: 10.6,
+                                          fontWeight: FontWeight.w700,
+                                          color: selected.role == 'protagonist'
+                                              ? widget.goldColor
+                                              : widget.roseColor,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 2),
+                                      Icon(
+                                        Icons.arrow_drop_down_rounded,
+                                        size: 14,
+                                        color: selected.role == 'protagonist'
+                                            ? widget.goldColor
+                                            : widget.roseColor,
+                                      ),
+                                    ],
                                   ),
                                 ),
                               ),
-                              if (selected.role != 'protagonist') ...[
-                                const SizedBox(width: 6),
+                              if (selected.role != 'protagonist')
+                                OutlinedButton.icon(
+                                  key: const Key(
+                                      'arcadia_char_set_protagonist_btn'),
+                                  style: OutlinedButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 0,
+                                    ),
+                                    minimumSize: const Size(0, 24),
+                                    side: BorderSide(
+                                      color: widget.goldColor
+                                          .withValues(alpha: 0.5),
+                                    ),
+                                    foregroundColor: widget.goldColor,
+                                  ),
+                                  onPressed: () {
+                                    widget.onUpdateCharacter(
+                                      selected.copyWith(
+                                        role: 'protagonist',
+                                        locked: true,
+                                      ),
+                                    );
+                                  },
+                                  icon: const Icon(
+                                    Icons.workspace_premium_outlined,
+                                    size: 13,
+                                  ),
+                                  label: const Text(
+                                    '设为主角',
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              if (selected.role != 'protagonist')
                                 Text(
                                   '好感 ${selected.affinity >= 0 ? '+${selected.affinity}' : selected.affinity}',
                                   style: TextStyle(
@@ -264,8 +404,6 @@ class _ArcadiaCharacterDetailPanelState
                                     color: widget.roseColor,
                                   ),
                                 ),
-                              ],
-                              const Spacer(),
                               TextButton.icon(
                                 style: TextButton.styleFrom(
                                   visualDensity: VisualDensity.compact,
@@ -279,6 +417,30 @@ class _ArcadiaCharacterDetailPanelState
                                   '背包(${selected.items.length})',
                                   style: const TextStyle(fontSize: 11.2),
                                 ),
+                              ),
+                              IconButton(
+                                key: const Key('arcadia_char_lock_btn'),
+                                tooltip: selected.locked
+                                    ? '已锁定（防拉取/AI覆写定位，点此解锁）'
+                                    : '锁定人物定位与档案（防自动覆写）',
+                                visualDensity: VisualDensity.compact,
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints.tightFor(
+                                    width: 26, height: 26),
+                                icon: Icon(
+                                  selected.locked
+                                      ? Icons.lock_rounded
+                                      : Icons.lock_open_rounded,
+                                  size: 15.5,
+                                  color: selected.locked
+                                      ? widget.goldColor
+                                      : tokens.secondaryText,
+                                ),
+                                onPressed: () {
+                                  widget.onUpdateCharacter(
+                                    selected.copyWith(locked: !selected.locked),
+                                  );
+                                },
                               ),
                               if (selected.role != 'protagonist')
                                 IconButton(
@@ -2141,6 +2303,8 @@ class _EditCharOverviewDialogState extends State<_EditCharOverviewDialog> {
       TextEditingController(text: widget.character.appearance);
   late final TextEditingController _bio =
       TextEditingController(text: widget.character.bio);
+  late String _role = widget.character.role;
+  late bool _locked = widget.character.locked;
 
   @override
   void dispose() {
@@ -2169,6 +2333,78 @@ class _EditCharOverviewDialogState extends State<_EditCharOverviewDialog> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              DropdownButtonFormField<String>(
+                key: const Key('arcadia_edit_overview_role_dropdown'),
+                initialValue: const [
+                  'protagonist',
+                  'favorite',
+                  'major',
+                  'minor',
+                ].contains(_role)
+                    ? _role
+                    : 'major',
+                isExpanded: true,
+                isDense: true,
+                decoration: const InputDecoration(
+                  labelText: '角色定位（主角/配角）',
+                  isDense: true,
+                ),
+                items: const [
+                  DropdownMenuItem(
+                    value: 'protagonist',
+                    child: Text(
+                      '主角（设为唯一主角）',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  DropdownMenuItem(
+                    value: 'favorite',
+                    child: Text(
+                      '收藏角色（核心配角）',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  DropdownMenuItem(
+                    value: 'major',
+                    child: Text(
+                      '重要角色（主要配角）',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  DropdownMenuItem(
+                    value: 'minor',
+                    child: Text(
+                      '次要角色（普通配角）',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+                onChanged: (v) {
+                  if (v == null) return;
+                  setState(() {
+                    _role = v;
+                    if (v == 'protagonist') {
+                      _locked = true;
+                    }
+                  });
+                },
+              ),
+              const SizedBox(height: 6),
+              SwitchListTile.adaptive(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  '锁定角色定位与资料（防止拉取/AI自动覆写）',
+                  style: TextStyle(fontSize: 12),
+                ),
+                value: _locked,
+                onChanged: (v) => setState(() => _locked = v),
+              ),
+              const SizedBox(height: 6),
               Row(
                 children: [
                   Expanded(
@@ -2297,6 +2533,8 @@ class _EditCharOverviewDialogState extends State<_EditCharOverviewDialog> {
             Navigator.of(context).pop(
               widget.character.copyWith(
                 name: n,
+                role: _role,
+                locked: _locked,
                 title: _title.text.trim(),
                 relation: _relation.text.trim(),
                 location: _location.text.trim(),

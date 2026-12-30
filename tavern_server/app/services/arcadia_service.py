@@ -28,7 +28,7 @@ import httpx
 from sqlalchemy import desc, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 from ..core.database import SessionLocal
 from ..engine.memory_vault import extract_json_object_from_llm
@@ -1241,17 +1241,21 @@ def export_arcadia_item_to_worldbook(
     item_data: Dict[str, Any],
     character_id: str = "",
     worldbook_title: str = "阿卡狄亚终端 · 物品设定集",
+    commit: bool = True,
 ) -> Dict[str, Any]:
-    """将阿卡狄亚物品或 v2 商品包编译为标准酒馆世界书词条并自动绑定到当前角色会话。"""
+    """将阿卡狄亚物品或 v2/v1 工坊商品包编译为标准酒馆世界书词条并自动绑定到当前角色会话。"""
     name = str(item_data.get("name") or item_data.get("item_name") or "").strip()[:100]
     if not name:
         raise ValueError("物品名称不能为空")
 
-    quality = str(item_data.get("quality") or "普通")
-    category = str(item_data.get("category") or "道具")
-    item_type = str(item_data.get("itemType") or item_data.get("item_type") or "特殊道具")
+    quality = str(item_data.get("quality") or "普通").strip()
+    category = str(item_data.get("category") or item_data.get("productCategory") or "道具").strip()
+    item_type = str(item_data.get("itemType") or item_data.get("item_type") or "特殊道具").strip()
     desc_txt = str(item_data.get("description") or item_data.get("summary") or "").strip()
     origin = str(item_data.get("origin") or "").strip()
+    mechanism = str(item_data.get("mechanismUsage") or item_data.get("mechanism_usage") or "").strip()
+    scenarios = str(item_data.get("roleplayScenarios") or item_data.get("roleplay_scenarios") or "").strip()
+    raw_content = str(item_data.get("rawContent") or item_data.get("raw_content") or "").strip()
     effects = item_data.get("effects") or item_data.get("effect") or []
     if isinstance(effects, str):
         effects = [x.strip() for x in effects.splitlines() if x.strip()]
@@ -1261,14 +1265,48 @@ def export_arcadia_item_to_worldbook(
         f"分类：{category} / {item_type}｜品质：{quality}",
     ]
     if desc_txt:
-        lines.append(f"外观与描述：{desc_txt}")
+        lines.append(f"外观与描述：{desc_txt[:2000]}")
     if effects:
         lines.append("效果特性：")
-        for ef in effects[:12]:
+        for ef in effects[:16]:
             lines.append(f"- {ef}")
+    if mechanism:
+        lines.append(f"使用机制：{mechanism[:2500]}")
+    if scenarios:
+        lines.append(f"剧情参考：{scenarios[:1500]}")
     if origin:
-        lines.append(f"来历：{origin}")
+        lines.append(f"来历：{origin[:800]}")
+    if raw_content and not desc_txt and not effects and not mechanism:
+        lines.append(f"原始设定：\n{raw_content[:4000]}")
     content = "\n".join(lines)
+
+    # 汇总触发关键词（商品名、去除分类前缀的短名、物品真实名、触发关键词与分类）
+    kw_candidates: List[str] = [name]
+    short_name = re.sub(r"^(?:商品|道具|装备|饰品|武器|消耗品|药品|材料|纪念品|改造|纹身|生物|特殊)\s*[:：]\s*", "", name).strip()
+    if short_name and short_name != name:
+        kw_candidates.append(short_name)
+    alt_item_name = str(item_data.get("altName") or item_data.get("item_name") or "").strip()
+    if alt_item_name:
+        kw_candidates.append(alt_item_name)
+    extra_kws = item_data.get("keywords") or []
+    if isinstance(extra_kws, str):
+        extra_kws = [x.strip() for x in re.split(r"[,，、;；\s]+", extra_kws) if x.strip()]
+    if isinstance(extra_kws, list):
+        kw_candidates.extend(str(k).strip() for k in extra_kws if str(k).strip())
+    trig_kw_str = str(item_data.get("triggerKeywords") or item_data.get("trigger_keywords") or "").strip()
+    if trig_kw_str:
+        kw_candidates.extend(x.strip() for x in re.split(r"[,，、;；\s]+", trig_kw_str) if x.strip())
+    if item_type and item_type != "特殊道具":
+        kw_candidates.append(item_type)
+    seen_kw: set[str] = set()
+    kws: List[str] = []
+    for k in kw_candidates:
+        ck = k.strip()[:48]
+        if ck and ck.lower() not in seen_kw:
+            seen_kw.add(ck.lower())
+            kws.append(ck)
+            if len(kws) >= 16:
+                break
 
     with _get_wb_import_lock(user.id):
         wb = db.scalar(
@@ -1286,7 +1324,6 @@ def export_arcadia_item_to_worldbook(
             except Exception:
                 entries = []
 
-        kws = [k for k in [name, item_type, category] if k]
         updated = False
         for e in entries:
             if str(e.get("title") or "").strip() == name:
@@ -1362,7 +1399,10 @@ def export_arcadia_item_to_worldbook(
                 sess.bound_worldbooks_json = json.dumps(bl, ensure_ascii=False)
                 bound = True
 
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         return {
             "ok": True,
             "worldbookId": wb.id,
@@ -1370,8 +1410,174 @@ def export_arcadia_item_to_worldbook(
             "entryTitle": name,
             "entryCount": len(entries),
             "updatedExisting": updated,
+            "updated": updated,
             "boundToSession": bound,
+            "totalEntries": len(entries),
         }
+
+
+def build_workshop_item_worldbook_payload(
+    *,
+    name: str,
+    item_meta: Optional[Dict[str, Any]] = None,
+    package: Optional[Dict[str, Any]] = None,
+    raw_content: str = "",
+    origin_label: str = "",
+) -> Dict[str, Any]:
+    """从工坊商品快照/v2 package/v1 XML 构造完整的世界书与词条导出字典。"""
+    meta_in = item_meta if isinstance(item_meta, dict) else {}
+    pkg = package if isinstance(package, dict) else (
+        meta_in.get("package") if isinstance(meta_in.get("package"), dict) else {}
+    )
+    raw_txt = (raw_content or str(meta_in.get("rawContent") or "")).strip()
+    if not pkg and raw_txt:
+        pkg = _parse_upstream_item_package({"content": raw_txt})
+    v1_xml = _parse_v1_xml_entry(raw_txt) if (not pkg and raw_txt) else {}
+
+    pkg_meta = pkg.get("meta") if isinstance(pkg.get("meta"), dict) else {}
+    pkg_item = pkg.get("item") if isinstance(pkg.get("item"), dict) else {}
+    pkg_disp = pkg.get("display") if isinstance(pkg.get("display"), dict) else {}
+    pkg_lore = pkg.get("lore") if isinstance(pkg.get("lore"), dict) else {}
+
+    alt_name = str(pkg_item.get("item_name") or "").strip()
+    if not alt_name and v1_xml.get("item_name"):
+        first_line = v1_xml["item_name"].splitlines()[0].strip()
+        alt_name = re.sub(r"^(?:物品名称|名称|道具名称)\s*[:：]\s*", "", first_line).strip()
+
+    effects = pkg_item.get("effect") or pkg_item.get("effects") or []
+    if not effects and v1_xml.get("core_effects"):
+        effects = [
+            ln.strip().lstrip("-•·* ")
+            for ln in v1_xml["core_effects"].splitlines()
+            if ln.strip()
+        ][:16]
+
+    desc = str(
+        pkg_disp.get("description")
+        or pkg_disp.get("summary")
+        or v1_xml.get("item_data")
+        or meta_in.get("summary")
+        or ""
+    ).strip()
+    mechanism = str(
+        pkg_lore.get("mechanism_usage")
+        or v1_xml.get("mechanism_usage")
+        or ""
+    ).strip()
+    scenarios = str(
+        pkg_lore.get("roleplay_scenarios")
+        or v1_xml.get("roleplay_scenarios")
+        or ""
+    ).strip()
+    origin = str(
+        pkg_lore.get("origin")
+        or v1_xml.get("origin")
+        or origin_label
+        or f"收录自阿卡狄亚兑换中心 · {meta_in.get('worldName') or pkg_meta.get('world_name') or '阿卡狄亚'}"
+    ).strip()
+    trigger_kws = str(
+        pkg_lore.get("trigger_keywords")
+        or v1_xml.get("trigger_keywords")
+        or ""
+    ).strip()
+    raw_tags = meta_in.get("tags") or pkg_meta.get("tags") or []
+    kw_list = [str(t).strip() for t in raw_tags if str(t).strip()] if isinstance(raw_tags, list) else []
+
+    return {
+        "name": (name or alt_name or "已收录道具").strip()[:100],
+        "altName": alt_name[:100],
+        "category": str(meta_in.get("productCategory") or pkg_meta.get("product_category") or pkg_item.get("category") or "道具").strip(),
+        "itemType": str(meta_in.get("itemType") or pkg_item.get("item_type") or pkg_meta.get("item_type") or "特殊道具").strip(),
+        "quality": str(meta_in.get("quality") or pkg_item.get("quality") or pkg_meta.get("quality") or "普通").strip(),
+        "description": desc,
+        "effects": effects,
+        "mechanismUsage": mechanism,
+        "roleplayScenarios": scenarios,
+        "origin": origin,
+        "triggerKeywords": trigger_kws,
+        "keywords": kw_list,
+        "rawContent": raw_txt or str(pkg_lore.get("raw_content") or ""),
+    }
+
+
+def sync_collected_workshop_item_to_session(
+    db: Session,
+    user: User,
+    *,
+    entry_id: str,
+    item_payload: Dict[str, Any],
+    character_id: str = "",
+    source: str = "external",
+) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
+    """收录或兑换工坊道具后立即落地生效：
+    1. 编译写入「阿卡狄亚终端 · 物品设定集」世界书并自动绑定启用到当前角色会话；
+    2. 若处于角色会话中，同步幂等写入阿卡狄亚「世界」词条（loreEntries）并启用终端，确保玩家可见且剧情立即可用。
+    """
+    wb_res: Dict[str, Any] = {"ok": False, "worldbookTitle": "阿卡狄亚终端 · 物品设定集", "boundToSession": False}
+    try:
+        wb_res = export_arcadia_item_to_worldbook(
+            db,
+            user,
+            item_data=item_payload,
+            character_id=character_id,
+            commit=False,
+        )
+    except Exception as exc:
+        wb_res["warning"] = str(exc)[:160]
+
+    updated_state: Optional[Dict[str, Any]] = None
+    clean_cid = (character_id or "").strip()
+    if clean_cid:
+        ch = db.get(Character, clean_cid)
+        if ch is not None and (ch.is_official or ch.owner_id == user.id):
+            sess = db.scalar(
+                select(ChatSession).where(
+                    ChatSession.user_id == user.id,
+                    ChatSession.character_id == ch.id,
+                )
+            )
+            if sess is not None:
+                st = normalize_arcadia_session_state(getattr(sess, "arcadia_state_json", "{}"), ch, user)
+                world = st.get("world") if isinstance(st.get("world"), dict) else {}
+                lore_list = list(world.get("loreEntries") or [])
+                title = str(item_payload.get("name") or "已收录道具").strip()[:120]
+                lore_id = f"lore_wks_{re.sub(r'[^A-Za-z0-9_-]', '', str(entry_id or ''))[:28] or uuid.uuid4().hex[:8]}"
+                summary_lines = [
+                    f"【{item_payload.get('quality') or '普通'} · {item_payload.get('category') or '道具'}/{item_payload.get('itemType') or '特殊道具'}】",
+                ]
+                if str(item_payload.get("description") or "").strip():
+                    summary_lines.append(str(item_payload["description"]).strip()[:800])
+                effs = item_payload.get("effects") or []
+                if isinstance(effs, list) and effs:
+                    summary_lines.append("核心效果：" + "；".join(str(x).strip() for x in effs[:8] if str(x).strip()))
+                if str(item_payload.get("mechanismUsage") or "").strip():
+                    summary_lines.append("使用机制：" + str(item_payload["mechanismUsage"]).strip()[:800])
+                if str(item_payload.get("origin") or "").strip():
+                    summary_lines.append("来源：" + str(item_payload["origin"]).strip()[:200])
+                lore_entry = {
+                    "id": lore_id,
+                    "title": title,
+                    "category": "已收录道具",
+                    "summary": "\n".join(summary_lines)[:3000],
+                    "source": "workshop_external" if source == "external" else "workshop_local",
+                }
+                replaced = False
+                for idx, existing in enumerate(lore_list):
+                    if not isinstance(existing, dict):
+                        continue
+                    if str(existing.get("id") or "") == lore_id or str(existing.get("title") or "").strip().lower() == title.lower():
+                        lore_list[idx] = lore_entry
+                        replaced = True
+                        break
+                if not replaced:
+                    lore_list.insert(0, lore_entry)
+                world["loreEntries"] = lore_list[:200]
+                st["world"] = world
+                st["enabled"] = True
+                sess.arcadia_state_json = json.dumps(st, ensure_ascii=False)
+                updated_state = st
+
+    return updated_state, wb_res
 
 
 # ─────────────────────── 4. AI 编辑引擎（直连酒馆已有模型 · 唯一主角铁律 + 无损增量合并） ───────────────────────
@@ -2413,6 +2619,143 @@ def _extract_upstream_error(payload: Any, fallback: str = "上游服务器返回
     return fallback
 
 
+_EXTERNAL_PROTOCOL_CACHE: Dict[str, Tuple[float, str, Dict[str, Any]]] = {}
+_EXTERNAL_PROTOCOL_TTL_SEC = 600.0
+
+
+def classify_external_arcadia_protocol(health_data: Any) -> str:
+    """根据原插件服务器 `/api/health` 载荷保守判定协议版本（v2 才支持 /collect、/dislike、/api/auth/redeem）。
+    未明确声明 `arcadia-item-workshop-v2` 或主版本 >= 2 时一律按 v1 处理，严禁向 v1 盲发子路由触发建单 Bug！
+    """
+    if not isinstance(health_data, dict):
+        return "v1"
+    svc = str(health_data.get("service") or "").strip().lower()
+    ver = str(health_data.get("version") or "").strip()
+    if svc == "arcadia-item-workshop-v2" or svc.endswith("-v2"):
+        return "v2"
+    m = re.match(r"^v?(\d+)(?:\.(\d+))?", ver)
+    if m and int(m.group(1)) >= 2:
+        return "v2"
+    return "v1"
+
+
+def _extract_cached_origin(server_url: str) -> str:
+    raw = (server_url or "").strip().rstrip("/")
+    parsed = urlparse(raw)
+    if parsed.scheme and parsed.netloc:
+        return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+    return raw.lower()
+
+
+def _set_external_protocol_cache(server_url: str, proto: str, health_data: Optional[Dict[str, Any]] = None) -> None:
+    origin = _extract_cached_origin(server_url)
+    if not origin:
+        return
+    _EXTERNAL_PROTOCOL_CACHE[origin] = (
+        time.monotonic(),
+        "v2" if proto == "v2" else "v1",
+        dict(health_data) if isinstance(health_data, dict) else {},
+    )
+
+
+async def detect_external_arcadia_protocol(
+    db: Session,
+    acc: ArcadiaUserAccount,
+    *,
+    force_probe: bool = False,
+) -> str:
+    """探测并缓存当前已连接原插件服务器的协议代际（'v2' | 'v1'），防止向 v1 (0.1.0) 发送 /collect 或 /dislike 触发空商品误上架。"""
+    ext_base = (getattr(acc, "external_server_url", "") or "").strip().rstrip("/")
+    if not ext_base:
+        return "v1"
+    origin = _extract_cached_origin(ext_base)
+
+    # 1. 优先查进程内短 TTL 缓存
+    if not force_probe:
+        cached = _EXTERNAL_PROTOCOL_CACHE.get(origin)
+        if cached is not None and (time.monotonic() - cached[0]) < _EXTERNAL_PROTOCOL_TTL_SEC:
+            return cached[1]
+
+    # 2. 次查账户快照中已持久化的协议代际（与当前 origin 匹配）
+    prof_obj: Dict[str, Any] = {}
+    try:
+        parsed_prof = json.loads(getattr(acc, "external_profile_json", "{}") or "{}")
+        if isinstance(parsed_prof, dict):
+            prof_obj = parsed_prof
+    except Exception:
+        prof_obj = {}
+    if not force_probe and prof_obj.get("serverOrigin") == origin and prof_obj.get("serverProtocol") in ("v1", "v2"):
+        proto = str(prof_obj["serverProtocol"])
+        _set_external_protocol_cache(ext_base, proto, prof_obj.get("serverHealth"))
+        return proto
+
+    # 3. 实时探测只读 GET /api/health（绝不产生任何写副作用），失败时保守回落 v1
+    health_data: Dict[str, Any] = {}
+    proto = "v1"
+    try:
+        h_res = await proxy_external_arcadia_request(base_url=ext_base, path="/api/health", method="GET")
+        if h_res.get("ok") and isinstance(h_res.get("data"), dict):
+            health_data = h_res["data"]
+            proto = classify_external_arcadia_protocol(health_data)
+    except Exception:
+        proto = "v1"
+
+    _set_external_protocol_cache(ext_base, proto, health_data)
+    try:
+        prof_obj["serverOrigin"] = origin
+        prof_obj["serverProtocol"] = proto
+        if health_data:
+            prof_obj["serverService"] = str(health_data.get("service") or "")[:64]
+            prof_obj["serverVersion"] = str(health_data.get("version") or "")[:32]
+            prof_obj["serverHealth"] = {
+                "service": prof_obj["serverService"],
+                "version": prof_obj["serverVersion"],
+            }
+        acc.external_profile_json = json.dumps(prof_obj, ensure_ascii=False)
+        db.flush()
+    except Exception:
+        pass
+    return proto
+
+
+def _is_accidental_v1_empty_creation(res: Dict[str, Any], target_entry_id: str) -> Optional[str]:
+    """检测 v1 原服把未知子路由 POST 误当建单的铁证特征（HTTP 201 且新建空名条目，ID != 目标条目 ID），返回误建 ID 以便立刻清理。"""
+    if int(res.get("status") or 0) != 201:
+        return None
+    data = res.get("data")
+    if not isinstance(data, dict):
+        return None
+    item = data.get("item")
+    if not isinstance(item, dict):
+        return None
+    created_id = str(item.get("id") or "").strip()
+    created_name = str(item.get("name") or "").strip()
+    created_content = str(item.get("content") or "").strip()
+    if created_id and created_id != (target_entry_id or "").strip() and not created_name and not created_content:
+        return created_id
+    return None
+
+
+async def cleanup_accidental_external_entry(
+    *,
+    base_url: str,
+    token: str,
+    accidental_id: str,
+) -> None:
+    """若上游异常把互动 POST 误建成空壳条目，立即静默 DELETE 清理，绝不污染公服工坊。"""
+    if not accidental_id or not base_url or not token:
+        return
+    try:
+        await proxy_external_arcadia_request(
+            base_url=base_url,
+            path=f"/api/worldbook/workshop/{quote(accidental_id, safe='')}",
+            method="DELETE",
+            token=token,
+        )
+    except Exception:
+        pass
+
+
 async def login_external_arcadia_server(
     *,
     server_url: str,
@@ -2439,7 +2782,7 @@ async def login_external_arcadia_server(
     user_obj = data.get("user") if isinstance(data.get("user"), dict) else {}
     if not user_obj.get("username"):
         user_obj["username"] = uname
-    # 顺带探测一次 /api/health（失败不影响登录结果）
+    # 顺带探测一次 /api/health（失败不影响登录结果，同时实时刷新协议代际缓存防止误发 v2 路由给 v1 原服）
     health: Dict[str, Any] = {}
     try:
         h_res = await proxy_external_arcadia_request(base_url=clean_base, path="/api/health", method="GET")
@@ -2447,6 +2790,7 @@ async def login_external_arcadia_server(
             health = h_res["data"]
     except Exception:
         pass
+    _set_external_protocol_cache(clean_base, classify_external_arcadia_protocol(health), health)
     return {"ok": True, "serverUrl": clean_base, "token": token, "user": user_obj, "health": health}
 
 
@@ -2877,6 +3221,7 @@ def record_external_workshop_collection(
         "redeemPrice": redeem_price,
         "worldName": str(meta_in.get("worldName") or pkg_meta.get("world_name") or "阿卡狄亚原服").strip()[:80],
         "summary": str(meta_in.get("summary") or "").strip()[:240],
+        "rawContent": str(meta_in.get("rawContent") or up_item.get("content") or "").strip()[:16000],
         "snapshot": pkg,
         "collectedAt": now_iso,
         "source": "external",
@@ -2914,14 +3259,22 @@ def load_external_collected_ids(
     server_url: str,
     external_username: str = "",
 ) -> set[str]:
-    """加载当前用户在指定原插件服务器账号下已收录的全部条目 ID 集合。"""
-    scope_hash = make_external_scope_key(server_url, external_username)
-    prefix = f"{scope_hash}:"
+    """加载当前用户在指定原插件服务器账号下已收录的全部条目 ID 集合（同时兼容首次未补齐用户名时的历史记录）。"""
+    prefixes = [f"{make_external_scope_key(server_url, external_username)}:"]
+    if (external_username or "").strip():
+        anon_prefix = f"{make_external_scope_key(server_url, '')}:"
+        if anon_prefix not in prefixes:
+            prefixes.append(anon_prefix)
+    cond = (
+        or_(*(ArcadiaArchiveRecord.record_key.like(f"{p}%") for p in prefixes))
+        if len(prefixes) > 1
+        else ArcadiaArchiveRecord.record_key.like(f"{prefixes[0]}%")
+    )
     rows = db.scalars(
         select(ArcadiaArchiveRecord).where(
             ArcadiaArchiveRecord.user_id == user_id,
             ArcadiaArchiveRecord.kind == "ext_license",
-            ArcadiaArchiveRecord.record_key.like(f"{prefix}%"),
+            cond,
         )
     ).all()
     ids: set[str] = set()
@@ -2934,10 +3287,12 @@ def load_external_collected_ids(
                 continue
         except Exception:
             pass
-        if r.record_key.startswith(prefix):
-            tail = r.record_key[len(prefix) :].strip()
-            if tail:
-                ids.add(tail)
+        for p in prefixes:
+            if r.record_key.startswith(p):
+                tail = r.record_key[len(p) :].strip()
+                if tail:
+                    ids.add(tail)
+                break
     return ids
 
 
@@ -3286,14 +3641,23 @@ def load_arcadia_archive_bundle(
     ext_url = str(getattr(acc_row, "external_server_url", "") or "").strip() if acc_row else ""
     ext_uname = str(getattr(acc_row, "external_username", "") or "").strip() if acc_row else ""
     if ext_url:
-        scope_prefix = f"{make_external_scope_key(ext_url, ext_uname)}:"
+        scope_prefixes = [f"{make_external_scope_key(ext_url, ext_uname)}:"]
+        if ext_uname:
+            anon_p = f"{make_external_scope_key(ext_url, '')}:"
+            if anon_p not in scope_prefixes:
+                scope_prefixes.append(anon_p)
+        scope_cond = (
+            or_(*(ArcadiaArchiveRecord.record_key.like(f"{p}%") for p in scope_prefixes))
+            if len(scope_prefixes) > 1
+            else ArcadiaArchiveRecord.record_key.like(f"{scope_prefixes[0]}%")
+        )
         ext_rows = list(
             db.scalars(
                 select(ArcadiaArchiveRecord)
                 .where(
                     ArcadiaArchiveRecord.user_id == user.id,
                     ArcadiaArchiveRecord.kind == "ext_license",
-                    ArcadiaArchiveRecord.record_key.like(f"{scope_prefix}%"),
+                    scope_cond,
                 )
                 .order_by(desc(ArcadiaArchiveRecord.updated_at))
                 .limit(100)
@@ -3316,8 +3680,13 @@ def load_arcadia_archive_bundle(
                     "name": str(d.get("name") or rec.title or "原服已收录道具"),
                     "authorName": str(d.get("authorName") or ""),
                     "category": str(d.get("category") or ""),
+                    "itemType": str(d.get("itemType") or "特殊道具"),
                     "quality": str(d.get("quality") or "普通"),
+                    "pointPrice": _safe_int(d.get("pointPrice"), 0, 0, 999999999),
                     "redeemPrice": _safe_int(d.get("redeemPrice"), 0, 0, 999999999),
+                    "worldName": str(d.get("worldName") or "阿卡狄亚原服"),
+                    "summary": str(d.get("summary") or ""),
+                    "rawContent": str(d.get("rawContent") or ""),
                     "hasNewVersion": False,
                     "snapshot": d.get("snapshot") if isinstance(d.get("snapshot"), dict) else {},
                     "collectedAt": str(d.get("collectedAt") or (rec.updated_at.isoformat() if rec.updated_at else "")),

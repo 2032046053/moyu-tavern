@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tavern_app/core/theme/tavern_theme.dart';
 import 'package:tavern_app/features/arcadia/domain/arcadia_models.dart';
 import 'package:tavern_app/features/arcadia/presentation/arcadia_terminal_view.dart';
+import 'package:tavern_app/features/arcadia/presentation/widgets/arcadia_character_detail_panel.dart';
 import 'package:tavern_app/features/arcadia/presentation/widgets/arcadia_task_hall_bridge_dialog.dart';
 import 'package:tavern_app/features/plugins/presentation/widgets/task_hall_panel.dart';
 
@@ -538,6 +539,100 @@ void main() {
       await tester.tap(find.text('展开完整设定原文'));
       await tester.pumpAndSettle();
       expect(find.textContaining('<Core_Effects>'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('人物页支持一键设为主角、点击标牌切换主配角定位与编辑弹窗修改定位，窄宽屏均零溢出',
+        (tester) async {
+      final boot = _mockFullArcadiaBootstrap(extConnected: false);
+      ArcadiaSessionState state =
+          ArcadiaSessionState.fromJson(Map<String, dynamic>.from(boot['state'] as Map));
+      final nonProtag = state.characters.firstWhere((c) => c.role != 'protagonist');
+      final origProtag = state.characters.firstWhere((c) => c.role == 'protagonist');
+      state = state.copyWith(selectedCharacterId: nonProtag.id);
+
+      tester.view.physicalSize = const Size(320, 740);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTavernTheme(TavernThemePreset.starlightOracle),
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (ctx, setState) {
+                return ArcadiaCharacterDetailPanel(
+                  state: state,
+                  panelBg: const Color(0xFF171321),
+                  borderCol: const Color(0xFF2E2640),
+                  roseColor: const Color(0xFFE07AA8),
+                  goldColor: const Color(0xFFF3C36B),
+                  syncingDb: false,
+                  onSelectCharacter: (cid) => setState(() {
+                    state = state.copyWith(selectedCharacterId: cid);
+                  }),
+                  onUpdateCharacter: (updated) => setState(() {
+                    final list = <ArcadiaRoleCharacter>[];
+                    for (final c in state.characters) {
+                      if (c.id == updated.id) continue;
+                      if (updated.role == 'protagonist' &&
+                          c.role == 'protagonist') {
+                        list.add(c.copyWith(role: 'major'));
+                      } else {
+                        list.add(c);
+                      }
+                    }
+                    if (updated.role == 'protagonist') {
+                      list.insert(0, updated);
+                    } else {
+                      list.add(updated);
+                    }
+                    state = state.copyWith(
+                      selectedCharacterId: updated.id,
+                      characters: list,
+                    );
+                  }),
+                  onDeleteCharacter: (_) {},
+                  onOpenAddCharacter: () {},
+                  onOpenBag: (_) {},
+                  onSyncFromDatabase: () {},
+                  onOpenAiSync: () {},
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. 窄栏 320px 下显示「设为主角」与可点击角色定位胶囊，一键将配角提升为唯一主角
+      expect(find.byKey(const Key('arcadia_char_set_protagonist_btn')),
+          findsOneWidget);
+      expect(find.byKey(const Key('arcadia_char_role_switcher')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('arcadia_char_set_protagonist_btn')));
+      await tester.pumpAndSettle();
+
+      expect(state.characters.first.id, nonProtag.id);
+      expect(state.characters.first.role, 'protagonist');
+      expect(state.characters.where((c) => c.role == 'protagonist').length, 1);
+      expect(
+        state.characters.firstWhere((c) => c.id == origProtag.id).role,
+        'major',
+      );
+      expect(find.byKey(const Key('arcadia_char_set_protagonist_btn')),
+          findsNothing);
+      expect(tester.takeException(), isNull);
+
+      // 2. 点击「编辑资料」弹窗：包含角色定位选择器与锁定开关
+      await tester.ensureVisible(find.text('编辑资料'));
+      await tester.tap(find.text('编辑资料'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('arcadia_edit_overview_role_dropdown')),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
     });
   });
